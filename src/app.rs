@@ -1,0 +1,692 @@
+//! Окно программы.
+
+use crate::catalog;
+use crate::model::*;
+use crate::worker::{Event, Job, JobState, Source, Worker};
+use eframe::egui::{self, Align, Button, Color32, Label, RichText, ScrollArea, TextEdit, Ui};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+
+const ROW: f32 = 30.0;
+const GREEN: Color32 = Color32::from_rgb(40, 150, 80);
+const RED: Color32 = Color32::from_rgb(205, 60, 50);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    OnPhone,
+    Owned,
+    Hidden,
+    Search,
+}
+
+#[derive(Default)]
+struct LoginForm {
+    open: bool,
+    email: String,
+    password: String,
+    code: String,
+    busy: bool,
+    /// Some(true): прошлый код не подошёл.
+    need_code: Option<bool>,
+    codes: Option<Sender<String>>,
+    error: Option<String>,
+}
+
+struct JobRow {
+    id: usize,
+    name: String,
+    udid: String,
+    state: JobState,
+}
+
+struct VersionsWindow {
+    app_id: u64,
+    name: String,
+    list: Option<Result<Vec<VersionInfo>, String>>,
+    get_license: bool,
+    keep: bool,
+}
+
+/// Данные, которые грузятся в фоне.
+enum Load<T> {
+    Idle,
+    Busy,
+    Ready(T),
+    Failed(String),
+}
+
+impl<T> From<Result<T, String>> for Load<T> {
+    fn from(r: Result<T, String>) -> Self {
+        match r {
+            Ok(v) => Self::Ready(v),
+            Err(e) => Self::Failed(e),
+        }
+    }
+}
+
+struct Request {
+    app_id: u64,
+    name: String,
+    external_id: Option<String>,
+    get_license: bool,
+    keep: bool,
+}
+
+pub struct App {
+    worker: Worker,
+    events: Receiver<Event>,
+    tab: Tab,
+    filter: String,
+    query: String,
+    account: Load<Account>,
+    login: LoginForm,
+    devices: Load<Vec<Device>>,
+    udid: Option<String>,
+    installed: Load<Vec<InstalledApp>>,
+    owned: Load<Vec<StoreApp>>,
+    found: Load<Vec<StoreApp>>,
+    custom: Vec<HiddenApp>,
+    licenses: HashMap<u64, Result<usize, String>>,
+    new_id: String,
+    new_name: String,
+    versions: Option<VersionsWindow>,
+    jobs: Vec<JobRow>,
+    message: Option<String>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.all_styles_mut(|s| {
+            s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+            s.spacing.button_padding = egui::vec2(10.0, 4.0);
+        });
+        let (worker, events) = Worker::new(cc.egui_ctx.clone());
+        worker.devices();
+        worker.account();
+        let (custom, message) = match catalog::load(&catalog::default_path()) {
+            Ok(c) => (c, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        Self {
+            worker,
+            events,
+            tab: Tab::OnPhone,
+            filter: String::new(),
+            query: String::new(),
+            account: Load::Busy,
+            login: LoginForm::default(),
+            devices: Load::Busy,
+            udid: None,
+            installed: Load::Idle,
+            owned: Load::Idle,
+            found: Load::Idle,
+            custom,
+            licenses: HashMap::new(),
+            new_id: String::new(),
+            new_name: String::new(),
+            versions: None,
+            jobs: Vec::new(),
+            message,
+        }
+    }
+
+    fn hidden(&self) -> Vec<HiddenApp> {
+        catalog::builtin().into_iter().chain(self.custom.iter().cloned()).collect()
+    }
+
+    fn refresh_phone(&mut self) {
+        self.devices = Load::Busy;
+        self.worker.devices();
+    }
+
+    fn refresh_store(&mut self) {
+        self.owned = Load::Busy;
+        self.licenses.clear();
+        self.worker.purchases();
+        self.worker.licenses(self.hidden().iter().map(|h| h.id).collect());
+    }
+
+    fn load_installed(&mut self) {
+        match self.udid.clone() {
+            Some(udid) => {
+                self.installed = Load::Busy;
+                self.worker.installed(udid);
+            }
+            None => self.installed = Load::Idle,
+        }
+    }
+
+    fn handle(&mut self, event: Event) {
+        match event {
+            Event::Devices(r) => {
+                if let Ok(list) = &r {
+                    let still_here = list.iter().any(|d| Some(&d.udid) == self.udid.as_ref());
+                    if !still_here {
+                        self.udid = list.first().map(|d| d.udid.clone());
+                    }
+                }
+                self.devices = r.into();
+                self.load_installed();
+            }
+            Event::Installed(udid, r) if Some(&udid) == self.udid.as_ref() => self.installed = r.into(),
+            Event::Installed(..) => {}
+            Event::Account(r) => {
+                let was_login = std::mem::take(&mut self.login.busy);
+                self.login.need_code = None;
+                self.login.codes = None;
+                match r {
+                    Ok(a) => {
+                        self.login = LoginForm::default();
+                        self.account = Load::Ready(a);
+                        self.refresh_store();
+                    }
+                    Err(e) if was_login => self.login.error = Some(e),
+                    Err(e) => self.account = Load::Failed(e),
+                }
+            }
+            Event::LoggedOut(Ok(())) => {
+                self.account = Load::Idle;
+                self.owned = Load::Idle;
+                self.licenses.clear();
+            }
+            Event::LoggedOut(Err(e)) => self.message = Some(e),
+            Event::NeedCode(again) => self.login.need_code = Some(again),
+            Event::Purchases(r) => self.owned = r.into(),
+            Event::Search(r) => self.found = r.into(),
+            Event::License(id, r) => {
+                self.licenses.insert(id, r);
+            }
+            Event::Versions(id, r) => {
+                if let Some(w) = self.versions.as_mut().filter(|w| w.app_id == id) {
+                    w.list = Some(r);
+                }
+            }
+            Event::Job(id, state) => {
+                let done = state.finished();
+                let Some(row) = self.jobs.iter_mut().find(|j| j.id == id) else { return };
+                row.state = state;
+                if done && Some(&row.udid) == self.udid.as_ref() {
+                    self.load_installed();
+                }
+            }
+        }
+    }
+
+    fn start(&mut self, name: String, source: Source) {
+        let Some(udid) = self.udid.clone() else {
+            self.message = Some("Подключите iPhone кабелем, разблокируйте и нажмите «Доверять».".into());
+            return;
+        };
+        let id = self.jobs.len();
+        self.jobs.push(JobRow { id, name: name.clone(), udid: udid.clone(), state: JobState::Queued });
+        self.worker.enqueue(Job { id, name, udid, source });
+    }
+
+    fn install(&mut self, r: Request) {
+        let source = Source::Store {
+            app_id: r.app_id,
+            external_id: r.external_id,
+            get_license: r.get_license,
+            keep: r.keep,
+        };
+        self.start(r.name, source);
+    }
+
+    fn open_versions(&mut self, app_id: u64, name: String, get_license: bool, keep: bool) {
+        self.versions = Some(VersionsWindow { app_id, name, list: None, get_license, keep });
+        self.worker.versions(app_id);
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("iPhone:");
+            let mut changed = false;
+            match &self.devices {
+                Load::Idle | Load::Busy => drop(ui.spinner()),
+                Load::Failed(e) => drop(ui.colored_label(RED, e)),
+                Load::Ready(list) if list.is_empty() => {
+                    ui.label("не подключён");
+                }
+                Load::Ready(list) => {
+                    let title = |d: &Device| format!("{} (iOS {})", d.name, d.ios);
+                    let current = list.iter().find(|d| Some(&d.udid) == self.udid.as_ref());
+                    egui::ComboBox::from_id_salt("device")
+                        .selected_text(current.map(title).unwrap_or_default())
+                        .show_ui(ui, |ui| {
+                            for d in list {
+                                changed |= ui
+                                    .selectable_value(&mut self.udid, Some(d.udid.clone()), title(d))
+                                    .changed();
+                            }
+                        });
+                }
+            }
+            if changed {
+                self.load_installed();
+            }
+            if ui.button("Обновить").clicked() {
+                self.refresh_phone();
+                if matches!(self.account, Load::Ready(_)) {
+                    self.refresh_store();
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| match &self.account {
+                Load::Busy => drop(ui.spinner()),
+                Load::Ready(a) => {
+                    let email = a.email.clone();
+                    if ui.button("Выйти").clicked() {
+                        self.account = Load::Busy;
+                        self.worker.logout();
+                    }
+                    ui.label(email);
+                    ui.strong("Apple ID:");
+                }
+                Load::Idle | Load::Failed(_) => {
+                    if ui.button("Войти в Apple ID").clicked() {
+                        self.login.open = true;
+                    }
+                }
+            });
+        });
+    }
+
+    fn tabs(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            for (tab, title) in [
+                (Tab::OnPhone, "На iPhone"),
+                (Tab::Owned, "Мои покупки"),
+                (Tab::Hidden, "Удалённые из App Store"),
+                (Tab::Search, "Поиск в App Store"),
+            ] {
+                ui.selectable_value(&mut self.tab, tab, title);
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Поставить из файла…").clicked() {
+                    self.pick_file();
+                }
+            });
+        });
+    }
+
+    fn pick_file(&mut self) {
+        let picked: Option<PathBuf> = rfd::FileDialog::new().add_filter("IPA", &["ipa"]).pick_file();
+        if let Some(path) = picked {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.start(name, Source::File(path));
+        }
+    }
+
+    fn phone_tab(&mut self, ui: &mut Ui) {
+        filter_box(ui, &mut self.filter);
+        let filter = self.filter.to_lowercase();
+        let Some(apps) = ready(ui, &self.installed, "Подключите iPhone") else { return };
+        let owned: &[StoreApp] = if let Load::Ready(o) = &self.owned { o } else { &[] };
+        let rows: Vec<_> = apps
+            .iter()
+            .filter(|a| matches(&filter, &a.name, &a.bundle_id))
+            .map(|a| {
+                let update = owned.iter().find(|s| {
+                    s.bundle_id == a.bundle_id
+                        && install_status(s, std::slice::from_ref(a)) == InstallStatus::UpdateAvailable
+                });
+                (a, update)
+            })
+            .collect();
+        ui.label(format!("Приложений: {}", rows.len()));
+        let mut clicked = None;
+        list(ui, rows.len(), |ui, i| {
+            let (a, update) = &rows[i];
+            columns(ui, &a.name, &a.version, &a.bundle_id);
+            if let Some(s) = update {
+                if ui.button(format!("Обновить до {}", s.version)).clicked() {
+                    clicked = Some(request(s, false));
+                }
+            }
+        });
+        if let Some(r) = clicked {
+            self.install(r);
+        }
+    }
+
+    fn store_tab(&mut self, ui: &mut Ui, search: bool) {
+        if search {
+            ui.horizontal(|ui| {
+                let field = ui.add(TextEdit::singleline(&mut self.query).hint_text("Название приложения").desired_width(320.0));
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.button("Найти").clicked() || enter) && !self.query.trim().is_empty() {
+                    self.found = Load::Busy;
+                    self.worker.search(self.query.trim().to_owned());
+                }
+            });
+        } else {
+            filter_box(ui, &mut self.filter);
+        }
+        let filter = if search { String::new() } else { self.filter.to_lowercase() };
+        let (source, hint) = if search { (&self.found, "Введите название") } else { (&self.owned, "Войдите в Apple ID") };
+        let Some(apps) = ready(ui, source, hint) else { return };
+        let installed: &[InstalledApp] = if let Load::Ready(i) = &self.installed { i } else { &[] };
+        let owned: &[StoreApp] = if let Load::Ready(o) = &self.owned { o } else { &[] };
+        let rows: Vec<&StoreApp> = apps.iter().filter(|a| matches(&filter, &a.name, &a.bundle_id)).collect();
+        ui.label(format!("Приложений: {}", rows.len()));
+        let (mut clicked, mut versions) = (None, None);
+        list(ui, rows.len(), |ui, i| {
+            let a = rows[i];
+            let is_owned = !search || owned.iter().any(|o| o.id == a.id);
+            columns(ui, &a.name, &a.version, &a.bundle_id);
+            if !is_owned && a.price > 0.0 {
+                ui.weak("Платное: купите в App Store");
+                return;
+            }
+            let title = match install_status(a, installed) {
+                InstallStatus::NotInstalled if is_owned => "Установить",
+                InstallStatus::NotInstalled => "Получить и установить",
+                InstallStatus::UpdateAvailable => "Обновить",
+                InstallStatus::UpToDate => {
+                    ui.colored_label(GREEN, "Установлено");
+                    ""
+                }
+            };
+            if !title.is_empty() && ui.button(title).clicked() {
+                clicked = Some(request(a, !is_owned));
+            }
+            if is_owned && ui.button("Версии…").clicked() {
+                versions = Some((a.id, a.name.clone()));
+            }
+        });
+        if let Some(r) = clicked {
+            self.install(r);
+        }
+        if let Some((id, name)) = versions {
+            self.open_versions(id, name, false, false);
+        }
+    }
+
+    fn hidden_tab(&mut self, ui: &mut Ui) {
+        ui.label("Этих приложений нет в поиске и покупках. Поставить можно те, что этот Apple ID уже скачивал раньше.");
+        ui.horizontal(|ui| {
+            ui.add(TextEdit::singleline(&mut self.new_id).hint_text("ID или ссылка App Store").desired_width(280.0));
+            ui.add(TextEdit::singleline(&mut self.new_name).hint_text("Название").desired_width(180.0));
+            if ui.button("Добавить").clicked() {
+                self.add_hidden();
+            }
+        });
+        let apps = self.hidden();
+        let installed: &[InstalledApp] = if let Load::Ready(i) = &self.installed { i } else { &[] };
+        let signed_in = matches!(self.account, Load::Ready(_));
+        let (mut versions, mut remove) = (None, None);
+        let builtin = catalog::builtin().len();
+        list(ui, apps.len(), |ui, i| {
+            let h = &apps[i];
+            let on_phone = installed.iter().find(|a| !h.bundle_id.is_empty() && a.bundle_id == h.bundle_id);
+            columns(ui, &h.name, on_phone.map_or("", |a| &a.version), &format!("ID {}  {}", h.id, h.note));
+            match self.licenses.get(&h.id) {
+                _ if !signed_in => drop(ui.weak("Войдите в Apple ID")),
+                None => drop(ui.spinner()),
+                Some(Err(e)) => drop(ui.colored_label(RED, "Недоступно").on_hover_text(e)),
+                Some(Ok(_)) => {
+                    if ui.button("Выбрать версию…").clicked() {
+                        versions = Some((h.id, h.name.clone()));
+                    }
+                    if on_phone.is_some() {
+                        ui.colored_label(GREEN, "Установлено");
+                    }
+                }
+            }
+            if i >= builtin && ui.button("Убрать").clicked() {
+                remove = Some(h.id);
+            }
+        });
+        if let Some((id, name)) = versions {
+            self.open_versions(id, name, false, true);
+        }
+        if let Some(id) = remove {
+            self.set_custom(self.custom.iter().filter(|h| h.id != id).cloned().collect());
+        }
+    }
+
+    fn add_hidden(&mut self) {
+        let Some(id) = parse_app_id(&self.new_id) else {
+            self.message = Some("Нужен числовой ID или ссылка вида apps.apple.com/…/id123456789.".into());
+            return;
+        };
+        if self.hidden().iter().any(|h| h.id == id) {
+            self.message = Some("Это приложение уже в списке.".into());
+            return;
+        }
+        let name = match self.new_name.trim() {
+            "" => format!("Приложение {id}"),
+            n => n.to_owned(),
+        };
+        let app = HiddenApp { id, name, bundle_id: String::new(), note: String::new() };
+        self.set_custom(self.custom.iter().cloned().chain([app]).collect());
+        self.new_id.clear();
+        self.new_name.clear();
+        if matches!(self.account, Load::Ready(_)) {
+            self.worker.licenses(vec![id]);
+        }
+    }
+
+    fn set_custom(&mut self, apps: Vec<HiddenApp>) {
+        match catalog::save(&catalog::default_path(), &apps) {
+            Ok(()) => self.custom = apps,
+            Err(e) => self.message = Some(e),
+        }
+    }
+
+    fn jobs_panel(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Установка");
+            if self.jobs.iter().all(|j| j.state.finished()) && ui.small_button("Очистить").clicked() {
+                self.jobs.clear();
+            }
+        });
+        ScrollArea::vertical().max_height(130.0).auto_shrink([false, true]).show(ui, |ui| {
+            for j in self.jobs.iter().rev() {
+                ui.horizontal(|ui| {
+                    cell(ui, 260.0, RichText::new(&j.name));
+                    match &j.state {
+                        JobState::Queued => drop(ui.weak("В очереди")),
+                        JobState::Downloading(b) => {
+                            ui.spinner();
+                            ui.label(format!("Скачивание: {} МБ", b / 1_000_000));
+                        }
+                        JobState::Installing(p) => {
+                            ui.add(egui::ProgressBar::new(*p).desired_width(260.0).text(format!("Установка {:.0}%", p * 100.0)));
+                        }
+                        JobState::Done => drop(ui.colored_label(GREEN, "Установлено")),
+                        JobState::Failed(e) => drop(ui.colored_label(RED, e)),
+                    }
+                });
+            }
+        });
+    }
+
+    fn versions_window(&mut self, ctx: &egui::Context) {
+        let Some(w) = &self.versions else { return };
+        let mut chosen = None;
+        let modal = egui::Modal::new(egui::Id::unique("versions")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading(&w.name);
+            match &w.list {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Загружаю последние версии…");
+                    });
+                }
+                Some(Err(e)) => drop(ui.colored_label(RED, e)),
+                Some(Ok(list)) => {
+                    for v in list {
+                        ui.horizontal(|ui| {
+                            cell(ui, 130.0, RichText::new(&v.version));
+                            cell(ui, 110.0, RichText::new(&v.date));
+                            if ui.button("Установить").clicked() {
+                                chosen = Some(v.clone());
+                            }
+                        });
+                    }
+                }
+            }
+            if w.keep {
+                ui.weak("IPA сохранится в Загрузки/iPhone-ipa.");
+            }
+            ui.button("Закрыть").clicked()
+        });
+        let close = modal.inner || modal.should_close();
+        if let Some(v) = chosen {
+            let r = Request {
+                app_id: w.app_id,
+                name: format!("{} {}", w.name, v.version),
+                external_id: Some(v.external_id),
+                get_license: w.get_license,
+                keep: w.keep,
+            };
+            self.versions = None;
+            self.install(r);
+        } else if close {
+            self.versions = None;
+        }
+    }
+
+    fn login_window(&mut self, ctx: &egui::Context) {
+        if !self.login.open {
+            return;
+        }
+        let f = &mut self.login;
+        let (mut submit, mut cancel) = (false, false);
+        egui::Modal::new(egui::Id::unique("login")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.heading("Вход в Apple ID");
+            ui.add_enabled_ui(!f.busy, |ui| {
+                ui.add(TextEdit::singleline(&mut f.email).hint_text("Почта Apple ID").desired_width(f32::INFINITY));
+                ui.add(TextEdit::singleline(&mut f.password).password(true).hint_text("Пароль").desired_width(f32::INFINITY));
+            });
+            if let Some(again) = f.need_code {
+                ui.label(if again { "Код не подошёл, введите ещё раз:" } else { "Код с вашего устройства Apple:" });
+                ui.add(TextEdit::singleline(&mut f.code).hint_text("6 цифр").desired_width(120.0));
+            } else if f.busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Связываюсь с Apple, первый вход может занять пару минут…");
+                });
+            }
+            if let Some(e) = &f.error {
+                ui.colored_label(RED, e);
+            }
+            ui.weak("Пароль получает только ipatool, программа его не сохраняет.");
+            ui.horizontal(|ui| {
+                let ready = if f.need_code.is_some() {
+                    !f.code.trim().is_empty()
+                } else {
+                    !f.busy && !f.email.trim().is_empty() && !f.password.is_empty()
+                };
+                submit = ui.add_enabled(ready, Button::new("Продолжить")).clicked()
+                    || (ready && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                cancel = ui.add_enabled(!f.busy || f.need_code.is_some(), Button::new("Отмена")).clicked();
+            });
+        });
+        if cancel {
+            // Закрытие канала кодов завершает ipatool.
+            self.login = LoginForm::default();
+        } else if submit && f.need_code.take().is_some() {
+            let code = std::mem::take(&mut f.code).trim().to_owned();
+            if f.codes.as_ref().is_none_or(|c| c.send(code).is_err()) {
+                f.error = Some("Вход прерван, начните заново.".into());
+                f.busy = false;
+            }
+        } else if submit {
+            f.busy = true;
+            f.error = None;
+            f.codes = Some(self.worker.login(f.email.trim().to_owned(), std::mem::take(&mut f.password)));
+        }
+    }
+
+    fn message_window(&mut self, ctx: &egui::Context) {
+        let Some(text) = &self.message else { return };
+        let modal = egui::Modal::new(egui::Id::unique("message")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(text);
+            ui.button("Понятно").clicked()
+        });
+        if modal.inner || modal.should_close() {
+            self.message = None;
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(e) = self.events.try_recv() {
+            self.handle(e);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::top("top").show(ui, |ui| {
+            ui.add_space(6.0);
+            self.top_bar(ui);
+            self.tabs(ui);
+            ui.add_space(4.0);
+        });
+        if !self.jobs.is_empty() {
+            egui::Panel::bottom("jobs").show(ui, |ui| self.jobs_panel(ui));
+        }
+        egui::CentralPanel::default().show(ui, |ui| match self.tab {
+            Tab::OnPhone => self.phone_tab(ui),
+            Tab::Owned => self.store_tab(ui, false),
+            Tab::Hidden => self.hidden_tab(ui),
+            Tab::Search => self.store_tab(ui, true),
+        });
+        let ctx = ui.ctx().clone();
+        self.versions_window(&ctx);
+        self.login_window(&ctx);
+        self.message_window(&ctx);
+    }
+}
+
+fn request(a: &StoreApp, get_license: bool) -> Request {
+    Request { app_id: a.id, name: a.name.clone(), external_id: None, get_license, keep: false }
+}
+
+fn matches(filter: &str, name: &str, bundle: &str) -> bool {
+    filter.is_empty() || name.to_lowercase().contains(filter) || bundle.to_lowercase().contains(filter)
+}
+
+fn filter_box(ui: &mut Ui, filter: &mut String) {
+    ui.add(TextEdit::singleline(filter).hint_text("Фильтр по названию").desired_width(320.0));
+}
+
+fn ready<'a, T>(ui: &mut Ui, data: &'a Load<T>, idle: &str) -> Option<&'a T> {
+    match data {
+        Load::Ready(v) => return Some(v),
+        Load::Idle => drop(ui.weak(idle)),
+        Load::Busy => drop(ui.spinner()),
+        Load::Failed(e) => drop(ui.colored_label(RED, e)),
+    }
+    None
+}
+
+fn list(ui: &mut Ui, rows: usize, mut row: impl FnMut(&mut Ui, usize)) {
+    ScrollArea::vertical().auto_shrink(false).show_rows(ui, ROW, rows, |ui, range| {
+        for i in range {
+            ui.horizontal(|ui| {
+                ui.set_height(ROW);
+                row(ui, i);
+            });
+        }
+    });
+}
+
+fn columns(ui: &mut Ui, name: &str, version: &str, detail: &str) {
+    cell(ui, 260.0, RichText::new(name).strong());
+    cell(ui, 90.0, RichText::new(version));
+    cell(ui, 270.0, RichText::new(detail).weak());
+}
+
+fn cell(ui: &mut Ui, width: f32, text: RichText) {
+    ui.allocate_ui_with_layout(egui::vec2(width, 20.0), egui::Layout::left_to_right(Align::Center), |ui| {
+        ui.set_width(width);
+        ui.add(Label::new(text).truncate());
+    });
+}

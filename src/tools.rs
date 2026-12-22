@@ -1,0 +1,146 @@
+//! Операции с App Store (ipatool) и iPhone (libimobiledevice).
+
+use crate::model::*;
+use crate::process::{run, Output};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const QUICK: Duration = Duration::from_secs(60);
+const LONG: Duration = Duration::from_secs(60 * 60);
+const PAGE: usize = 100;
+
+fn ipatool(args: &[&str], limit: Duration, tick: impl FnMut(&str)) -> Result<serde_json::Value, String> {
+    let mut all = args.to_vec();
+    all.extend(["--non-interactive", "--format", "json"]);
+    parse_ipatool(&run("ipatool", &all, limit, tick)?.text())
+}
+
+fn check(out: Output) -> Result<Output, String> {
+    if out.ok { Ok(out) } else { Err(explain_error(&tail(&out.text()))) }
+}
+
+pub fn account() -> Result<Account, String> {
+    let v = ipatool(&["auth", "info"], QUICK, |_| {})?;
+    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_owned();
+    Ok(Account { email: get("email"), name: get("name") })
+}
+
+pub fn logout() -> Result<(), String> {
+    ipatool(&["auth", "revoke"], QUICK, |_| {}).map(|_| ())
+}
+
+pub fn purchases() -> Result<Vec<StoreApp>, String> {
+    let mut apps: Vec<StoreApp> = Vec::new();
+    for page in 1.. {
+        let v = ipatool(
+            &["list-purchases", "--platform", "iphone", "-l", &PAGE.to_string(), "-p", &page.to_string()],
+            QUICK,
+            |_| {},
+        )?;
+        let p = parse_store_apps(&v)?;
+        let got = p.apps.len();
+        apps.extend(p.apps);
+        if got < PAGE || apps.len() >= p.total {
+            break;
+        }
+    }
+    Ok(apps)
+}
+
+pub fn search(term: &str) -> Result<Vec<StoreApp>, String> {
+    // "--" не даёт запросу вида "-x" стать параметром.
+    let out = run(
+        "ipatool",
+        &["search", "-l", "25", "--non-interactive", "--format", "json", "--", term],
+        QUICK,
+        |_| {},
+    )?;
+    parse_store_apps(&parse_ipatool(&out.text())?).map(|p| p.apps)
+}
+
+pub fn version_ids(app_id: u64) -> Result<Vec<String>, String> {
+    let v = ipatool(&["list-versions", "-i", &app_id.to_string()], QUICK, |_| {})?;
+    Ok(parse_version_ids(&v))
+}
+
+pub fn version_info(app_id: u64, external_id: &str) -> Result<VersionInfo, String> {
+    let v = ipatool(
+        &["get-version-metadata", "-i", &app_id.to_string(), "--external-version-id", external_id],
+        QUICK,
+        |_| {},
+    )?;
+    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_owned();
+    Ok(VersionInfo {
+        external_id: external_id.to_owned(),
+        version: get("displayVersion"),
+        date: get("releaseDate").chars().take(10).collect(),
+    })
+}
+
+/// Скачивает IPA. `progress` получает число уже записанных байт.
+pub fn download(
+    app_id: u64,
+    external_id: Option<&str>,
+    get_license: bool,
+    to: &Path,
+    mut progress: impl FnMut(u64),
+) -> Result<(), String> {
+    let id = app_id.to_string();
+    let path = to.to_str().ok_or("недопустимый путь")?;
+    let mut args = vec!["download", "-i", &id, "-o", path];
+    if let Some(v) = external_id {
+        args.extend(["--external-version-id", v]);
+    }
+    if get_license {
+        args.push("--purchase");
+    }
+    let tmp = PathBuf::from(format!("{path}.tmp"));
+    ipatool(&args, LONG, |_| {
+        // Файл выделяется сразу целиком, поэтому считаются занятые блоки.
+        if let Ok(m) = std::fs::metadata(&tmp) {
+            progress(m.blocks() * 512);
+        }
+    })?;
+    if to.is_file() { Ok(()) } else { Err("ipatool завершился, но файла нет".into()) }
+}
+
+pub fn devices() -> Result<Vec<Device>, String> {
+    let out = check(run("idevice_id", &["-l"], QUICK, |_| {})?)?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|udid| {
+            let info = |key: &str| {
+                run("ideviceinfo", &["-u", udid, "-k", key], QUICK, |_| {})
+                    .ok()
+                    .filter(|o| o.ok)
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                    .unwrap_or_default()
+            };
+            Device { udid: udid.to_owned(), name: info("DeviceName"), ios: info("ProductVersion") }
+        })
+        .collect())
+}
+
+pub fn installed(udid: &str) -> Result<Vec<InstalledApp>, String> {
+    let args = [
+        "-u", udid, "list", "--user", "--xml",
+        "-a", "CFBundleIdentifier", "-a", "CFBundleDisplayName", "-a", "CFBundleShortVersionString",
+    ];
+    parse_installed(&check(run("ideviceinstaller", &args, QUICK, |_| {})?)?.stdout)
+}
+
+pub fn install(udid: &str, ipa: &Path, mut progress: impl FnMut(f32)) -> Result<(), String> {
+    let path = ipa.to_str().ok_or("недопустимый путь")?;
+    let out = run("ideviceinstaller", &["-u", udid, "install", path], LONG, |chunk| {
+        if let Some(p) = chunk.split(['\r', '\n']).filter_map(parse_percent).last() {
+            progress(p);
+        }
+    })?;
+    let out = check(out)?;
+    let text = out.text();
+    // Некоторые отказы iPhone приходят с кодом выхода 0.
+    if text.contains("Install: Complete") { Ok(()) } else { Err(explain_error(&tail(&text))) }
+}
