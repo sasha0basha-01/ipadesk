@@ -170,7 +170,10 @@ fn run_job(job: Job, report: &dyn Fn(JobState)) -> Result<(), String> {
         tools::install(&job.udid, ipa, |p| report(JobState::Installing(p)))
     };
     let (app_id, external_id, get_license, keep) = match &job.source {
-        Source::File(path) => return install(path),
+        Source::File(path) => {
+            tools::verify_ipa(path)?;
+            return install(path);
+        }
         Source::Store { app_id, external_id, get_license, keep } => {
             (*app_id, external_id.as_deref(), *get_license, *keep)
         }
@@ -178,9 +181,14 @@ fn run_job(job: Job, report: &dyn Fn(JobState)) -> Result<(), String> {
     let dir = catalog::home().join("Library/Caches/ipadesk");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Нет папки для загрузки: {e}"))?;
     let ipa = dir.join(format!("{app_id}-{}.ipa", external_id.unwrap_or("latest")));
-    report(JobState::Downloading(0));
-    tools::download(app_id, external_id, get_license, &ipa, |b| report(JobState::Downloading(b)))?;
-    let result = install(&ipa);
+    let result = tools::retry_damaged(|| {
+        report(JobState::Downloading(0));
+        tools::download(app_id, external_id, get_license, &ipa, |b| report(JobState::Downloading(b)))?;
+        install(&ipa)
+    });
+    if !ipa.is_file() {
+        return result;
+    }
     if keep {
         // Файл сохраняется и при неудачной установке: удалённое приложение могут закрыть.
         let saved = keep_ipa(&ipa, &job.name, external_id);

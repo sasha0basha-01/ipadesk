@@ -9,6 +9,7 @@ use std::time::Duration;
 const QUICK: Duration = Duration::from_secs(60);
 const LONG: Duration = Duration::from_secs(60 * 60);
 const PAGE: usize = 100;
+pub const DAMAGED: &str = "Пакет повреждён";
 
 fn ipatool(args: &[&str], limit: Duration, tick: impl FnMut(&str)) -> Result<serde_json::Value, String> {
     let mut all = args.to_vec();
@@ -96,13 +97,38 @@ pub fn download(
         args.push("--purchase");
     }
     let tmp = PathBuf::from(format!("{path}.tmp"));
-    ipatool(&args, LONG, |_| {
-        // Файл выделяется сразу целиком, поэтому считаются занятые блоки.
-        if let Ok(m) = std::fs::metadata(&tmp) {
-            progress(m.blocks() * 512);
-        }
-    })?;
-    if to.is_file() { Ok(()) } else { Err("ipatool завершился, но файла нет".into()) }
+    let parts = PathBuf::from(format!("{path}.tmp.ipatool-parts"));
+    ipatool(&args, LONG, |_| progress(bytes_on_disk(&tmp) + bytes_on_disk(&parts)))?;
+    verify_ipa(to)
+}
+
+/// Место на диске: ipatool качает частями в отдельную папку, затем склеивает.
+fn bytes_on_disk(path: &Path) -> u64 {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::read_dir(path)
+            .map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.blocks() * 512).sum())
+            .unwrap_or(0),
+        Ok(m) => m.blocks() * 512,
+        Err(_) => 0,
+    }
+}
+
+/// Сверяет контрольные суммы архива до отправки на iPhone.
+pub fn verify_ipa(ipa: &Path) -> Result<(), String> {
+    let path = ipa.to_str().ok_or("недопустимый путь")?;
+    if !ipa.is_file() {
+        return Err("Файл IPA не найден".into());
+    }
+    let out = run("unzip", &["-tqq", path], LONG, |_| {})?;
+    if out.ok { Ok(()) } else { Err(DAMAGED.into()) }
+}
+
+/// Повторяет действие один раз, если пакет повреждён или не распаковался.
+pub fn retry_damaged(mut action: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+    match action() {
+        Err(e) if e.contains(DAMAGED) => action(),
+        other => other,
+    }
 }
 
 pub fn devices() -> Result<Vec<Device>, String> {

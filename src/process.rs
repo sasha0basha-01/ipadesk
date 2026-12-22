@@ -23,7 +23,7 @@ pub fn find_tool(name: &str) -> Result<PathBuf, String> {
     let from_path = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .unwrap_or_default();
-    ["/opt/homebrew/bin", "/usr/local/bin"]
+    ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
         .iter()
         .map(PathBuf::from)
         .chain(from_path)

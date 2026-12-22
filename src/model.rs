@@ -116,14 +116,18 @@ pub fn explain_error(raw: &str) -> String {
         ("app not found", "Приложение не найдено в App Store"),
         ("invalid credentials", "Неверный Apple ID или пароль"),
         ("applicationverificationfailed", "iPhone отклонил подпись приложения"),
+        ("packageextractionfailed", "Пакет повреждён, iPhone не смог его распаковать"),
         ("no device found", "iPhone не подключён или не нажато «Доверять»"),
         ("could not connect to lockdownd", "Разблокируйте iPhone и нажмите «Доверять»"),
     ];
     known
         .iter()
         .find(|(k, _)| low.contains(k))
-        .map(|(_, ru)| format!("{ru} ({raw})"))
-        .unwrap_or_else(|| raw.to_owned())
+        .map(|(_, ru)| (*ru).to_owned())
+        .unwrap_or_else(|| {
+            let error = raw.lines().rev().find(|l| l.contains("ERROR"));
+            error.unwrap_or(raw).trim().to_owned()
+        })
 }
 
 pub fn parse_store_apps(v: &serde_json::Value) -> Result<PurchasePage, String> {

@@ -1,4 +1,4 @@
-use ipadesk::{catalog, login, model::*};
+use ipadesk::{catalog, login, model::*, tools};
 use std::cmp::Ordering;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc;
@@ -99,4 +99,37 @@ fn login_wrong_password() {
     let (r, asked) = fake_login("bad", "nope", &[]);
     assert!(r.unwrap_err().contains("Неверный"));
     assert!(asked.is_empty());
+}
+
+#[test]
+fn damaged_package_is_detected() {
+    let dir = std::env::temp_dir().join(format!("ipadesk-zip-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (src, zip) = (dir.join("a.txt"), dir.join("a.ipa"));
+    std::fs::write(&src, "0123456789".repeat(5000)).unwrap();
+    let ok = std::process::Command::new("zip").args(["-0", "-jq"]).args([&zip, &src]).status().unwrap();
+    assert!(ok.success());
+    assert_eq!(tools::verify_ipa(&zip), Ok(()));
+    let mut bytes = std::fs::read(&zip).unwrap();
+    bytes[20000] ^= 0xff;
+    std::fs::write(&zip, bytes).unwrap();
+    assert!(tools::verify_ipa(&zip).unwrap_err().contains(tools::DAMAGED));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn only_damaged_package_is_retried_once() {
+    let attempts = |error: &str| {
+        let mut n = 0;
+        let r = tools::retry_damaged(|| { n += 1; Err(explain_error(error)) });
+        assert!(r.is_err());
+        n
+    };
+    assert_eq!(attempts("ERROR: Install failed. Got error \"PackageExtractionFailed\""), 2);
+    assert_eq!(attempts("license is required"), 1);
+}
+
+#[test]
+fn unknown_error_shows_only_error_line() {
+    assert_eq!(explain_error("Copying... DONE.\nERROR: Something odd\n"), "ERROR: Something odd");
 }
