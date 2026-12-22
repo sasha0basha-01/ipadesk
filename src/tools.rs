@@ -2,11 +2,14 @@
 
 use crate::model::*;
 use crate::process::{run, Output};
+use crate::wifi;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const QUICK: Duration = Duration::from_secs(60);
+/// Спящий iPhone по Wi-Fi может не ответить, долго ждать незачем.
+const CONNECT: Duration = Duration::from_secs(8);
 const LONG: Duration = Duration::from_secs(60 * 60);
 const PAGE: usize = 100;
 pub const DAMAGED: &str = "Пакет повреждён";
@@ -131,36 +134,67 @@ pub fn retry_damaged(mut action: impl FnMut() -> Result<(), String>) -> Result<(
     }
 }
 
+/// Подключённые iPhone: UDID и признак «только по Wi-Fi».
+pub fn links() -> Result<Vec<(String, bool)>, String> {
+    let ids = |flag: &str| -> Result<String, String> {
+        let out = check(run("idevice_id", &[flag], CONNECT, |_| {})?)?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    Ok(merge_links(&ids("-l")?, &ids("-n")?))
+}
+
 pub fn devices() -> Result<Vec<Device>, String> {
-    let out = check(run("idevice_id", &["-l"], QUICK, |_| {})?)?;
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|udid| {
-            let info = |key: &str| {
-                run("ideviceinfo", &["-u", udid, "-k", key], QUICK, |_| {})
+    Ok(links()?
+        .into_iter()
+        .map(|(udid, wireless)| {
+            let info = |extra: &[&str]| {
+                let mut args = address(&udid, wireless);
+                args.extend(extra);
+                run("ideviceinfo", &args, CONNECT, |_| {})
                     .ok()
                     .filter(|o| o.ok)
                     .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
                     .unwrap_or_default()
             };
-            Device { udid: udid.to_owned(), name: info("DeviceName"), ios: info("ProductVersion") }
+            let name = info(&["-k", "DeviceName"]);
+            let ios = info(&["-k", "ProductVersion"]);
+            let wifi_allowed = info(&["-q", wifi::DOMAIN, "-k", wifi::KEY]).parse().ok();
+            Device { name, ios, wireless, wifi_allowed, udid }
         })
         .collect())
 }
 
+fn address(udid: &str, wireless: bool) -> Vec<&str> {
+    let mut args = vec!["-u", udid];
+    if wireless {
+        args.push("-n");
+    }
+    args
+}
+
+/// Способ связи проверяется перед каждым действием: кабель могли вынуть.
+fn is_wireless(udid: &str) -> Result<bool, String> {
+    links()?
+        .into_iter()
+        .find(|(known, _)| known == udid)
+        .map(|(_, wireless)| wireless)
+        .ok_or_else(|| "iPhone не виден: подключите кабель или разблокируйте его в той же сети Wi-Fi".into())
+}
+
 pub fn installed(udid: &str) -> Result<Vec<InstalledApp>, String> {
-    let args = [
-        "-u", udid, "list", "--user", "--xml",
+    let mut args = address(udid, is_wireless(udid)?);
+    args.extend([
+        "list", "--user", "--xml",
         "-a", "CFBundleIdentifier", "-a", "CFBundleDisplayName", "-a", "CFBundleShortVersionString",
-    ];
+    ]);
     parse_installed(&check(run("ideviceinstaller", &args, QUICK, |_| {})?)?.stdout)
 }
 
 pub fn install(udid: &str, ipa: &Path, mut progress: impl FnMut(f32)) -> Result<(), String> {
     let path = ipa.to_str().ok_or("недопустимый путь")?;
-    let out = run("ideviceinstaller", &["-u", udid, "install", path], LONG, |chunk| {
+    let mut args = address(udid, is_wireless(udid)?);
+    args.extend(["install", path]);
+    let out = run("ideviceinstaller", &args, LONG, |chunk| {
         if let Some(p) = chunk.split(['\r', '\n']).filter_map(parse_percent).last() {
             progress(p);
         }

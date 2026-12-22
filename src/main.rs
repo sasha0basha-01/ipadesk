@@ -31,7 +31,7 @@ fn check() {
     }
     show("Apple ID", tools::account(), |_| "вход выполнен".into());
     let devices = show("iPhone", tools::devices(), |d| {
-        d.iter().map(|d| format!("{} iOS {}", d.name, d.ios)).collect::<Vec<_>>().join(", ")
+        d.iter().map(|d| format!("{} iOS {} по {}, Wi-Fi разрешён: {:?}", d.name, d.ios, if d.wireless { "Wi-Fi" } else { "кабелю" }, d.wifi_allowed)).collect::<Vec<_>>().join(", ")
     });
     for d in devices.unwrap_or_default() {
         show("Установлено", tools::installed(&d.udid), |a| a.len().to_string());

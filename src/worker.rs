@@ -1,13 +1,15 @@
 //! Фоновые операции: окно не ждёт сеть и телефон, установки идут по очереди.
 
 use crate::model::*;
-use crate::{catalog, login, process, tools};
+use crate::{catalog, login, process, tools, wifi};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
 const VERSIONS_SHOWN: usize = 12;
 const PARALLEL: usize = 4;
+const POLL: Duration = Duration::from_secs(5);
 
 pub enum Event {
     Devices(Result<Vec<Device>, String>),
@@ -20,6 +22,7 @@ pub enum Event {
     /// Число доступных версий либо причина отказа.
     License(u64, Result<usize, String>),
     Versions(u64, Result<Vec<VersionInfo>, String>),
+    WifiEnabled(Result<(), String>),
     Job(usize, JobState),
 }
 
@@ -95,6 +98,27 @@ impl Worker {
 
     pub fn devices(&self) {
         self.spawn(|| Event::Devices(tools::devices()));
+    }
+    /// Следит за подключением: iPhone появляется в окне сам, по кабелю и по Wi-Fi.
+    pub fn watch_devices(&self) {
+        let out = self.out.clone();
+        std::thread::spawn(move || {
+            let mut last = None;
+            loop {
+                let now = tools::links();
+                if last.as_ref() != Some(&now) {
+                    let devices = tools::devices();
+                    // Без имени iPhone ещё заблокирован или спит: проверить снова.
+                    let ready = devices.as_ref().map_or(true, |d| d.iter().all(|d| !d.name.is_empty()));
+                    last = ready.then_some(now);
+                    out.send(Event::Devices(devices));
+                }
+                std::thread::sleep(POLL);
+            }
+        });
+    }
+    pub fn enable_wifi(&self, udid: String) {
+        self.spawn(move || Event::WifiEnabled(wifi::enable(&udid)));
     }
     pub fn installed(&self, udid: String) {
         self.spawn(move || {

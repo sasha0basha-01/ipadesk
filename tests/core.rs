@@ -133,3 +133,16 @@ fn only_damaged_package_is_retried_once() {
 fn unknown_error_shows_only_error_line() {
     assert_eq!(explain_error("Copying... DONE.\nERROR: Something odd\n"), "ERROR: Something odd");
 }
+
+#[test]
+fn cable_is_preferred_over_wifi() {
+    let links = merge_links("A\n", "A\nB\n\n");
+    assert_eq!(links, [("A".to_owned(), false), ("B".to_owned(), true)]);
+    assert!(merge_links("", "\n").is_empty());
+}
+
+#[test]
+fn enabling_wifi_without_cable_explains_itself() {
+    let e = ipadesk::wifi::enable("00000000-0000000000000000").unwrap_err();
+    assert!(e.contains("кабелем"), "{e}");
+}

@@ -56,6 +56,16 @@ enum Load<T> {
     Failed(String),
 }
 
+impl<T: PartialEq> Load<T> {
+    fn is(&self, r: &Result<T, String>) -> bool {
+        match (self, r) {
+            (Self::Ready(a), Ok(b)) => a == b,
+            (Self::Failed(a), Err(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 impl<T> From<Result<T, String>> for Load<T> {
     fn from(r: Result<T, String>) -> Self {
         match r {
@@ -102,7 +112,7 @@ impl App {
             s.spacing.button_padding = egui::vec2(10.0, 4.0);
         });
         let (worker, events) = Worker::new(cc.egui_ctx.clone());
-        worker.devices();
+        worker.watch_devices();
         worker.account();
         let (custom, message) = match catalog::load(&catalog::default_path()) {
             Ok(c) => (c, None),
@@ -135,6 +145,15 @@ impl App {
         catalog::builtin().into_iter().chain(self.custom.iter().cloned()).collect()
     }
 
+    /// Выбранный iPhone на кабеле, у которого доступ по Wi-Fi ещё выключен.
+    fn wifi_off_device(&self) -> Option<String> {
+        let Load::Ready(list) = &self.devices else { return None };
+        list.iter()
+            .find(|d| Some(&d.udid) == self.udid.as_ref())
+            .filter(|d| !d.wireless && !d.name.is_empty() && d.wifi_allowed != Some(true))
+            .map(|d| d.udid.clone())
+    }
+
     fn refresh_phone(&mut self) {
         self.devices = Load::Busy;
         self.worker.devices();
@@ -159,6 +178,7 @@ impl App {
 
     fn handle(&mut self, event: Event) {
         match event {
+            Event::Devices(r) if self.devices.is(&r) => {}
             Event::Devices(r) => {
                 if let Ok(list) = &r {
                     let still_here = list.iter().any(|d| Some(&d.udid) == self.udid.as_ref());
@@ -202,6 +222,13 @@ impl App {
                     w.list = Some(r);
                 }
             }
+            Event::WifiEnabled(Ok(())) => {
+                self.message = Some(
+                    "Wi-Fi включён. Отключите кабель: iPhone останется в списке, пока он разблокирован и в одной сети с Mac.".into(),
+                );
+                self.worker.devices();
+            }
+            Event::WifiEnabled(Err(e)) => self.message = Some(e),
             Event::Job(id, state) => {
                 let done = state.finished();
                 let Some(row) = self.jobs.iter_mut().find(|j| j.id == id) else { return };
@@ -246,10 +273,17 @@ impl App {
                 Load::Idle | Load::Busy => drop(ui.spinner()),
                 Load::Failed(e) => drop(ui.colored_label(RED, e)),
                 Load::Ready(list) if list.is_empty() => {
-                    ui.label("не подключён");
+                    ui.label("не подключён").on_hover_text(
+                        "Первый раз подключите кабелем и нажмите «Включить Wi-Fi». Потом кабель не нужен: \
+                         iPhone должен быть разблокирован и в одной сети Wi-Fi с Mac.",
+                    );
                 }
                 Load::Ready(list) => {
-                    let title = |d: &Device| format!("{} (iOS {})", d.name, d.ios);
+                    let title = |d: &Device| {
+                        let link = if d.wireless { "Wi-Fi" } else { "кабель" };
+                        let name = if d.name.is_empty() { "iPhone заблокирован" } else { &d.name };
+                        format!("{name} (iOS {}, {link})", d.ios)
+                    };
                     let current = list.iter().find(|d| Some(&d.udid) == self.udid.as_ref());
                     egui::ComboBox::from_id_salt("device")
                         .selected_text(current.map(title).unwrap_or_default())
@@ -264,6 +298,11 @@ impl App {
             }
             if changed {
                 self.load_installed();
+            }
+            if let Some(udid) = self.wifi_off_device() {
+                if ui.button("Включить Wi-Fi").clicked() {
+                    self.worker.enable_wifi(udid);
+                }
             }
             if ui.button("Обновить").clicked() {
                 self.refresh_phone();

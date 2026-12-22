@@ -28,6 +28,26 @@ pub struct Device {
     pub udid: String,
     pub name: String,
     pub ios: String,
+    /// Подключён только по Wi-Fi, без кабеля.
+    pub wireless: bool,
+    /// Разрешён ли на iPhone доступ по Wi-Fi; None, если узнать не удалось.
+    pub wifi_allowed: Option<bool>,
+}
+
+/// Объединяет списки idevice_id. Если iPhone виден обоими путями, выбирается кабель.
+pub fn merge_links(usb: &str, network: &str) -> Vec<(String, bool)> {
+    let ids = |s: &str| -> Vec<String> {
+        s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect()
+    };
+    let mut links: Vec<(String, bool)> = Vec::new();
+    for (list, wireless) in [(ids(usb), false), (ids(network), true)] {
+        for udid in list {
+            if !links.iter().any(|(known, _)| *known == udid) {
+                links.push((udid, wireless));
+            }
+        }
+    }
+    links
 }
 
 #[derive(Debug, Clone, PartialEq)]
