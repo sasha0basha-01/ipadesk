@@ -12,12 +12,25 @@ const QUICK: Duration = Duration::from_secs(60);
 const CONNECT: Duration = Duration::from_secs(8);
 const LONG: Duration = Duration::from_secs(60 * 60);
 const PAGE: usize = 100;
+const KEYCHAIN_PAUSES: [Duration; 3] =
+    [Duration::from_millis(300), Duration::from_millis(700), Duration::from_millis(1500)];
 pub const DAMAGED: &str = "Пакет повреждён";
 
-fn ipatool(args: &[&str], limit: Duration, tick: impl FnMut(&str)) -> Result<serde_json::Value, String> {
+fn ipatool(args: &[&str], limit: Duration, mut tick: impl FnMut(&str)) -> Result<serde_json::Value, String> {
     let mut all = args.to_vec();
     all.extend(["--non-interactive", "--format", "json"]);
-    parse_ipatool(&run("ipatool", &all, limit, tick)?.text())
+    retry_keychain(|| parse_ipatool(&run("ipatool", &all, limit, &mut tick)?.text()))
+}
+
+/// Одновременные запуски ipatool иногда мешают друг другу записать сессию в связку ключей.
+pub fn retry_keychain<T>(mut action: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    for pause in KEYCHAIN_PAUSES {
+        match action() {
+            Err(e) if e.contains("already exists in the keychain") => std::thread::sleep(pause),
+            other => return other,
+        }
+    }
+    action()
 }
 
 fn check(out: Output) -> Result<Output, String> {

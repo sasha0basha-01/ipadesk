@@ -146,3 +146,16 @@ fn enabling_wifi_without_cable_explains_itself() {
     let e = ipadesk::wifi::enable("00000000-0000000000000000").unwrap_err();
     assert!(e.contains("кабелем"), "{e}");
 }
+
+#[test]
+fn keychain_clash_is_retried() {
+    let mut n = 0;
+    let r = tools::retry_keychain(|| {
+        n += 1;
+        if n < 3 { Err("The specified item already exists in the keychain. (-25299)".to_owned()) } else { Ok(n) }
+    });
+    assert_eq!(r, Ok(3));
+    let mut m = 0;
+    let _: Result<(), _> = tools::retry_keychain(|| { m += 1; Err("license is required".to_owned()) });
+    assert_eq!(m, 1);
+}
