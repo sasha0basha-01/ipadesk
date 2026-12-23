@@ -88,6 +88,7 @@ pub struct App {
     events: Receiver<Event>,
     tab: Tab,
     filter: String,
+    status: StatusFilter,
     query: String,
     account: Load<Account>,
     login: LoginForm,
@@ -125,6 +126,7 @@ impl App {
             events,
             tab: Tab::OnPhone,
             filter: String::new(),
+            status: StatusFilter::All,
             query: String::new(),
             account: Load::Busy,
             login: LoginForm::default(),
@@ -291,6 +293,19 @@ impl App {
         self.start(r.name, source);
     }
 
+    /// Ставит в очередь, пропуская то, что уже в ней стоит.
+    fn install_all(&mut self, requests: Vec<Request>) {
+        for r in requests {
+            let queued = self.jobs.iter().any(|j| j.name == r.name && !j.state.finished());
+            if !queued {
+                self.install(r);
+            }
+            if self.udid.is_none() {
+                return;
+            }
+        }
+    }
+
     fn open_versions(&mut self, app_id: u64, name: String, get_license: bool, keep: bool) {
         self.versions = Some(VersionsWindow { app_id, name, list: None, get_license, keep });
         self.worker.versions(app_id);
@@ -392,7 +407,7 @@ impl App {
         let filter = self.filter.to_lowercase();
         let Some(apps) = ready(ui, &self.installed, "Подключите iPhone") else { return };
         let owned: &[StoreApp] = if let Load::Ready(o) = &self.owned { o } else { &[] };
-        let rows: Vec<_> = apps
+        let found: Vec<(&InstalledApp, Option<&StoreApp>)> = apps
             .iter()
             .filter(|a| matches_filter(&filter, &a.name, &a.bundle_id))
             .map(|a| {
@@ -403,20 +418,28 @@ impl App {
                 (a, update)
             })
             .collect();
-        ui.label(format!("Приложений: {}", rows.len()));
-        let mut clicked = None;
+        let status_of = |update: &Option<&StoreApp>| match update {
+            Some(_) => InstallStatus::UpdateAvailable,
+            None => InstallStatus::UpToDate,
+        };
+        let statuses: Vec<InstallStatus> = found.iter().map(|(_, u)| status_of(u)).collect();
+        let all_updates = status_bar(ui, &mut self.status, &statuses, false);
+        let status = self.status;
+        let mut clicked: Vec<Request> = Vec::new();
+        if all_updates {
+            clicked = found.iter().filter_map(|(_, u)| u.map(|s| request(s, false))).collect();
+        }
+        let rows: Vec<_> = found.iter().filter(|(_, u)| status.accepts(status_of(u))).collect();
         list(ui, rows.len(), |ui, i| {
-            let (a, update) = &rows[i];
+            let (a, update) = rows[i];
             columns(ui, &a.name, &a.version, &a.bundle_id);
             if let Some(s) = update {
                 if ui.button(format!("Обновить до {}", s.version)).clicked() {
-                    clicked = Some(request(s, false));
+                    clicked = vec![request(s, false)];
                 }
             }
         });
-        if let Some(r) = clicked {
-            self.install(r);
-        }
+        self.install_all(clicked);
     }
 
     fn store_tab(&mut self, ui: &mut Ui, search: bool) {
@@ -441,6 +464,26 @@ impl App {
         // Apple не включает удалённые приложения в покупки, поэтому добавляем их сами.
         let hidden = if search { Vec::new() } else { self.hidden() };
         let delisted = delisted_in_purchases(&hidden, owned, &filter, &self.licenses);
+        let on_phone = |h: &HiddenApp| !h.bundle_id.is_empty() && installed.iter().any(|a| a.bundle_id == h.bundle_id);
+        let delisted_status = |h: &HiddenApp| if on_phone(h) { InstallStatus::UpToDate } else { InstallStatus::NotInstalled };
+        let statuses: Vec<InstallStatus> = delisted
+            .iter()
+            .map(|h| delisted_status(h))
+            .chain(rows.iter().map(|a| install_status(a, installed)))
+            .collect();
+        let nothing_found = statuses.is_empty();
+        let all_updates = !search && !nothing_found && status_bar(ui, &mut self.status, &statuses, true);
+        let updates: Vec<Request> = if all_updates {
+            rows.iter()
+                .filter(|a| install_status(a, installed) == InstallStatus::UpdateAvailable)
+                .map(|a| request(a, false))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let status = if search { StatusFilter::All } else { self.status };
+        let delisted: Vec<&HiddenApp> = delisted.into_iter().filter(|h| status.accepts(delisted_status(h))).collect();
+        let rows: Vec<&StoreApp> = rows.into_iter().filter(|a| status.accepts(install_status(a, installed))).collect();
         let total = delisted.len() + rows.len();
         ui.horizontal(|ui| {
             ui.label(format!("Приложений: {total}"));
@@ -448,7 +491,7 @@ impl App {
                 self.scan_progress(ui);
             }
         });
-        if !search && total == 0 {
+        if !search && nothing_found {
             self.not_found_hint(ui);
             return;
         }
@@ -486,6 +529,7 @@ impl App {
         if let Some(r) = clicked {
             self.install(r);
         }
+        self.install_all(updates);
         if let Some((id, name)) = versions {
             self.open_versions(id, name, false, false);
         }
@@ -804,6 +848,26 @@ fn hidden_row(
         }
     }
     choose
+}
+
+/// Кнопки-фильтры с количеством. Возвращает true, если нажато «Обновить все».
+fn status_bar(ui: &mut Ui, current: &mut StatusFilter, statuses: &[InstallStatus], with_missing: bool) -> bool {
+    let mut buttons = vec![(StatusFilter::All, "Все"), (StatusFilter::Updates, "Можно обновить")];
+    if with_missing {
+        buttons.extend([(StatusFilter::Installed, "Установленные"), (StatusFilter::NotInstalled, "Не установленные")]);
+    } else if matches!(current, StatusFilter::Installed | StatusFilter::NotInstalled) {
+        // На вкладке iPhone всё установлено, этих кнопок там нет.
+        *current = StatusFilter::All;
+    }
+    let count = |f: StatusFilter| statuses.iter().filter(|s| f.accepts(**s)).count();
+    ui.horizontal(|ui| {
+        for (filter, title) in buttons {
+            ui.selectable_value(current, filter, format!("{title} ({})", count(filter)));
+        }
+        let updates = count(StatusFilter::Updates);
+        *current == StatusFilter::Updates && updates > 0 && ui.button(format!("Обновить все ({updates})")).clicked()
+    })
+    .inner
 }
 
 fn filter_box(ui: &mut Ui, filter: &mut String) {

@@ -87,6 +87,26 @@ pub enum InstallStatus {
     UpdateAvailable,
 }
 
+/// Кнопки над списком.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusFilter {
+    All,
+    Updates,
+    Installed,
+    NotInstalled,
+}
+
+impl StatusFilter {
+    pub fn accepts(self, status: InstallStatus) -> bool {
+        match self {
+            Self::All => true,
+            Self::Updates => status == InstallStatus::UpdateAvailable,
+            Self::Installed => status != InstallStatus::NotInstalled,
+            Self::NotInstalled => status == InstallStatus::NotInstalled,
+        }
+    }
+}
+
 pub fn install_status(store: &StoreApp, installed: &[InstalledApp]) -> InstallStatus {
     match installed.iter().find(|a| a.bundle_id == store.bundle_id) {
         None => InstallStatus::NotInstalled,

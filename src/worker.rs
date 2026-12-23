@@ -5,10 +5,12 @@ use crate::{catalog, login, process, tools, wifi};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const VERSIONS_SHOWN: usize = 12;
 const PARALLEL: usize = 4;
+const CHECKS: usize = 3;
 const POLL: Duration = Duration::from_secs(5);
 
 pub enum Event {
@@ -146,14 +148,19 @@ impl Worker {
     pub fn search(&self, term: String) {
         self.spawn(move || Event::Search(tools::search(&term)));
     }
-    /// Один поток на весь каталог, чтобы не слать Apple пачку запросов.
+    /// Проверяет права по очереди в несколько потоков, чтобы не слать Apple всю пачку сразу.
     pub fn licenses(&self, ids: Vec<u64>) {
-        let out = self.out.clone();
-        std::thread::spawn(move || {
-            for id in ids {
-                out.send(Event::License(id, tools::version_ids(id).map(|v| v.len())));
-            }
-        });
+        let queue = Arc::new(Mutex::new(ids.into_iter()));
+        for _ in 0..CHECKS {
+            let (out, queue) = (self.out.clone(), queue.clone());
+            std::thread::spawn(move || {
+                loop {
+                    let next = queue.lock().map(|mut q| q.next());
+                    let Ok(Some(id)) = next else { break };
+                    out.send(Event::License(id, tools::version_ids(id).map(|v| v.len())));
+                }
+            });
+        }
     }
     pub fn versions(&self, app_id: u64) {
         self.spawn(move || Event::Versions(app_id, latest_versions(app_id)));

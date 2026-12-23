@@ -285,3 +285,14 @@ fn rights_are_remembered_per_apple_id() {
     assert!(catalog::load_rights(&p, "a@x.ru").is_empty());
     std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn status_filter_selects_apps() {
+    use InstallStatus::*;
+    let shown = |f: StatusFilter| [NotInstalled, UpToDate, UpdateAvailable].map(|s| f.accepts(s));
+    assert_eq!(shown(StatusFilter::All), [true, true, true]);
+    assert_eq!(shown(StatusFilter::Updates), [false, false, true]);
+    // Приложение с доступным обновлением тоже установлено.
+    assert_eq!(shown(StatusFilter::Installed), [false, true, true]);
+    assert_eq!(shown(StatusFilter::NotInstalled), [true, false, false]);
+}
