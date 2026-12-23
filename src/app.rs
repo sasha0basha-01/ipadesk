@@ -142,7 +142,7 @@ impl App {
     }
 
     fn hidden(&self) -> Vec<HiddenApp> {
-        catalog::builtin().into_iter().chain(self.custom.iter().cloned()).collect()
+        catalog::merged(&self.custom)
     }
 
     /// Выбранный iPhone на кабеле, у которого доступ по Wi-Fi ещё выключен.
@@ -363,7 +363,7 @@ impl App {
         let owned: &[StoreApp] = if let Load::Ready(o) = &self.owned { o } else { &[] };
         let rows: Vec<_> = apps
             .iter()
-            .filter(|a| matches(&filter, &a.name, &a.bundle_id))
+            .filter(|a| matches_filter(&filter, &a.name, &a.bundle_id))
             .map(|a| {
                 let update = owned.iter().find(|s| {
                     s.bundle_id == a.bundle_id
@@ -406,11 +406,27 @@ impl App {
         let Some(apps) = ready(ui, source, hint) else { return };
         let installed: &[InstalledApp] = if let Load::Ready(i) = &self.installed { i } else { &[] };
         let owned: &[StoreApp] = if let Load::Ready(o) = &self.owned { o } else { &[] };
-        let rows: Vec<&StoreApp> = apps.iter().filter(|a| matches(&filter, &a.name, &a.bundle_id)).collect();
-        ui.label(format!("Приложений: {}", rows.len()));
-        let (mut clicked, mut versions) = (None, None);
-        list(ui, rows.len(), |ui, i| {
-            let a = rows[i];
+        let rows: Vec<&StoreApp> = apps.iter().filter(|a| matches_filter(&filter, &a.name, &a.bundle_id)).collect();
+        // Apple не включает удалённые приложения в покупки, поэтому добавляем их сами.
+        let hidden = if search { Vec::new() } else { self.hidden() };
+        let denied = |id| matches!(self.licenses.get(&id), Some(Err(e)) if e == NO_RIGHTS);
+        let delisted = delisted_in_purchases(&hidden, owned, &filter, denied);
+        let total = delisted.len() + rows.len();
+        ui.label(format!("Приложений: {total}"));
+        if !search && total == 0 {
+            self.not_found_hint(ui);
+            return;
+        }
+        let (mut clicked, mut versions, mut old_versions) = (None, None, None);
+        list(ui, total, |ui, i| {
+            if let Some(h) = delisted.get(i) {
+                if hidden_row(ui, h, installed, self.licenses.get(&h.id), true) {
+                    old_versions = Some((h.id, h.name.clone()));
+                }
+                ui.weak("Удалено из App Store");
+                return;
+            }
+            let a = rows[i - delisted.len()];
             let is_owned = !search || owned.iter().any(|o| o.id == a.id);
             columns(ui, &a.name, &a.version, &a.bundle_id);
             if !is_owned && a.price > 0.0 {
@@ -439,6 +455,33 @@ impl App {
         if let Some((id, name)) = versions {
             self.open_versions(id, name, false, false);
         }
+        if let Some((id, name)) = old_versions {
+            self.open_versions(id, name, false, true);
+        }
+    }
+
+    /// В покупках ничего не нашлось: предлагаем добавить приложение по ссылке.
+    fn not_found_hint(&mut self, ui: &mut Ui) {
+        ui.add_space(8.0);
+        ui.label("Нет в покупках? Возможно, приложение удалено из App Store.");
+        ui.label("На iPhone: App Store → ваш профиль → «Покупки» → приложение → «Поделиться» → скопируйте ссылку и вставьте сюда:");
+        ui.horizontal(|ui| {
+            ui.add(TextEdit::singleline(&mut self.new_id).hint_text("ID или ссылка App Store").desired_width(420.0));
+            if ui.button("Добавить").clicked() {
+                // Ссылку могли вставить прямо в строку фильтра.
+                let filter = self.filter.trim().to_owned();
+                if parse_app_id(&filter).is_some() {
+                    if self.new_id.trim().is_empty() {
+                        self.new_id = filter;
+                    }
+                } else if name_from_link(&self.new_id).is_none() {
+                    self.new_name = filter;
+                }
+                if self.add_hidden() {
+                    self.filter.clear();
+                }
+            }
+        });
     }
 
     fn hidden_tab(&mut self, ui: &mut Ui) {
@@ -457,20 +500,8 @@ impl App {
         let builtin = catalog::builtin().len();
         list(ui, apps.len(), |ui, i| {
             let h = &apps[i];
-            let on_phone = installed.iter().find(|a| !h.bundle_id.is_empty() && a.bundle_id == h.bundle_id);
-            columns(ui, &h.name, on_phone.map_or("", |a| &a.version), &format!("ID {}  {}", h.id, h.note));
-            match self.licenses.get(&h.id) {
-                _ if !signed_in => drop(ui.weak("Войдите в Apple ID")),
-                None => drop(ui.spinner()),
-                Some(Err(e)) => drop(ui.colored_label(RED, "Недоступно").on_hover_text(e)),
-                Some(Ok(_)) => {
-                    if ui.button("Выбрать версию…").clicked() {
-                        versions = Some((h.id, h.name.clone()));
-                    }
-                    if on_phone.is_some() {
-                        ui.colored_label(GREEN, "Установлено");
-                    }
-                }
+            if hidden_row(ui, h, installed, self.licenses.get(&h.id), signed_in) {
+                versions = Some((h.id, h.name.clone()));
             }
             if i >= builtin && ui.button("Убрать").clicked() {
                 remove = Some(h.id);
@@ -484,17 +515,18 @@ impl App {
         }
     }
 
-    fn add_hidden(&mut self) {
+    /// Возвращает true, если приложение добавлено.
+    fn add_hidden(&mut self) -> bool {
         let Some(id) = parse_app_id(&self.new_id) else {
             self.message = Some("Нужен числовой ID или ссылка вида apps.apple.com/…/id123456789.".into());
-            return;
+            return false;
         };
         if self.hidden().iter().any(|h| h.id == id) {
             self.message = Some("Это приложение уже в списке.".into());
-            return;
+            return false;
         }
         let name = match self.new_name.trim() {
-            "" => format!("Приложение {id}"),
+            "" => name_from_link(&self.new_id).unwrap_or_else(|| format!("Приложение {id}")),
             n => n.to_owned(),
         };
         let app = HiddenApp { id, name, bundle_id: String::new(), note: String::new() };
@@ -504,6 +536,7 @@ impl App {
         if matches!(self.account, Load::Ready(_)) {
             self.worker.licenses(vec![id]);
         }
+        true
     }
 
     fn set_custom(&mut self, apps: Vec<HiddenApp>) {
@@ -688,8 +721,29 @@ fn request(a: &StoreApp, get_license: bool) -> Request {
     Request { app_id: a.id, name: a.name.clone(), external_id: None, get_license, keep: false }
 }
 
-fn matches(filter: &str, name: &str, bundle: &str) -> bool {
-    filter.is_empty() || name.to_lowercase().contains(filter) || bundle.to_lowercase().contains(filter)
+/// Строка удалённого приложения. Возвращает true, если нажато «Выбрать версию…».
+fn hidden_row(
+    ui: &mut Ui,
+    h: &HiddenApp,
+    installed: &[InstalledApp],
+    license: Option<&Result<usize, String>>,
+    signed_in: bool,
+) -> bool {
+    let on_phone = installed.iter().find(|a| !h.bundle_id.is_empty() && a.bundle_id == h.bundle_id);
+    columns(ui, &h.name, on_phone.map_or("", |a| &a.version), &format!("ID {}  {}", h.id, h.note));
+    let mut choose = false;
+    match license {
+        _ if !signed_in => drop(ui.weak("Войдите в Apple ID")),
+        None => drop(ui.spinner()),
+        Some(Err(e)) => drop(ui.colored_label(RED, "Недоступно").on_hover_text(e)),
+        Some(Ok(_)) => {
+            choose = ui.button("Выбрать версию…").clicked();
+            if on_phone.is_some() {
+                ui.colored_label(GREEN, "Установлено");
+            }
+        }
+    }
+    choose
 }
 
 fn filter_box(ui: &mut Ui, filter: &mut String) {

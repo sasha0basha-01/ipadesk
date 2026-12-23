@@ -126,10 +126,12 @@ pub fn parse_ipatool(output: &str) -> Result<serde_json::Value, String> {
     }
 }
 
+pub const NO_RIGHTS: &str = "У этого Apple ID нет прав на приложение";
+
 pub fn explain_error(raw: &str) -> String {
     let low = raw.to_lowercase();
     let known = [
-        ("license is required", "У этого Apple ID нет прав на приложение"),
+        ("license is required", NO_RIGHTS),
         ("license already exists", "Права на приложение уже есть"),
         ("token is expired", "Вход в Apple ID устарел, войдите заново"),
         ("failed to get account", "Вход в Apple ID не выполнен"),
@@ -208,6 +210,55 @@ pub fn parse_app_id(input: &str) -> Option<u64> {
     }
     let re = regex::Regex::new(r"/id(\d{6,})").expect("корректное выражение");
     re.captures(s)?.get(1)?.as_str().parse().ok()
+}
+
+/// Название из ссылки apps.apple.com/ru/app/<название>/id123456789.
+pub fn name_from_link(link: &str) -> Option<String> {
+    let re = regex::Regex::new(r"/app/([^/?#]+)/id\d{6,}").expect("корректное выражение");
+    let name = percent_decode(re.captures(link)?.get(1)?.as_str()).replace('-', " ");
+    let mut chars = name.trim().chars();
+    let first = chars.next()?;
+    Some(first.to_uppercase().chain(chars).collect())
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let code = bytes.get(i + 1..i + 3).filter(|h| bytes[i] == b'%' && h.iter().all(u8::is_ascii_hexdigit));
+        match code.and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            Some(b) => {
+                out.push(b);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Подходит ли приложение под фильтр (фильтр в нижнем регистре).
+pub fn matches_filter(filter: &str, name: &str, bundle: &str) -> bool {
+    filter.is_empty() || name.to_lowercase().contains(filter) || bundle.to_lowercase().contains(filter)
+}
+
+/// Удалённые из App Store приложения для вкладки покупок: Apple их там не показывает.
+/// `denied` отсекает те, на которые у Apple ID точно нет прав.
+pub fn delisted_in_purchases<'a>(
+    hidden: &'a [HiddenApp],
+    owned: &[StoreApp],
+    filter: &str,
+    denied: impl Fn(u64) -> bool,
+) -> Vec<&'a HiddenApp> {
+    hidden
+        .iter()
+        .filter(|h| matches_filter(filter, &h.name, &h.bundle_id))
+        .filter(|h| !denied(h.id) && !owned.iter().any(|o| o.id == h.id))
+        .collect()
 }
 
 pub fn tail(s: &str) -> String {

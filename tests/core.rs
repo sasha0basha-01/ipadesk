@@ -159,3 +159,43 @@ fn keychain_clash_is_retried() {
     let _: Result<(), _> = tools::retry_keychain(|| { m += 1; Err("license is required".to_owned()) });
     assert_eq!(m, 1);
 }
+
+#[test]
+fn name_is_taken_from_store_link() {
+    let link = "https://apps.apple.com/ru/app/%D0%B1%D0%B8%D0%B7%D0%BD%D0%B5%D1%81-%D0%BF%D1%83%D0%BB%D1%8C%D1%81/id123456789?l=ru";
+    assert_eq!(name_from_link(link).as_deref(), Some("Бизнес пульс"));
+    assert_eq!(name_from_link("https://apps.apple.com/us/app/s7-airlines/id123456789").as_deref(), Some("S7 airlines"));
+    assert_eq!(name_from_link("https://apps.apple.com/app/id123456789"), None);
+    assert_eq!(name_from_link("https://apps.apple.com/us/app/-/id123456789"), None);
+    assert_eq!(name_from_link("https://apps.apple.com/us/app/100%/id123456789").as_deref(), Some("100%"));
+    assert_eq!(name_from_link("123456789"), None);
+}
+
+#[test]
+fn delisted_apps_are_found_next_to_purchases() {
+    let hidden = catalog::merged(&[]);
+    let names = |filter: &str, owned: &[StoreApp], denied: &[u64]| -> Vec<u64> {
+        delisted_in_purchases(&hidden, owned, filter, |id| denied.contains(&id)).iter().map(|h| h.id).collect()
+    };
+    assert_eq!(names("аль", &[], &[6755696667]), [353127685, 555970430]);
+    assert_eq!(names("vkclient", &[], &[]), [564177498]);
+    assert!(names("нет такого", &[], &[]).is_empty());
+    // Уже есть в покупках: второй раз не показывать.
+    let bought = StoreApp { id: 564177498, ..app("com.vk.vkclient", "8") };
+    assert!(names("vkclient", &[bought], &[]).is_empty());
+}
+
+#[test]
+fn builtin_catalog_has_no_duplicates_and_wins_over_custom() {
+    let own = HiddenApp { id: 564177498, name: "Мой VK".into(), bundle_id: String::new(), note: String::new() };
+    let extra = HiddenApp { id: 111222333, name: "Своё".into(), bundle_id: String::new(), note: String::new() };
+    let all = catalog::merged(&[own, extra]);
+    let mut ids: Vec<u64> = all.iter().map(|h| h.id).collect();
+    assert_eq!(all.len(), catalog::builtin().len() + 1);
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), all.len());
+    for id in [564177498, 511310430, 696551382] {
+        assert!(ids.contains(&id));
+    }
+}

@@ -9,6 +9,9 @@ pub fn builtin() -> Vec<HiddenApp> {
         (455652438, "Тинькофф (оригинал)", "ru.tcsbank.mobileclient", "6.13.5 работает на iOS 27.3"),
         (353127685, "Альфа-Банк (оригинал)", "com.alfabank.app", "12.14.1, март 2022"),
         (555970430, "Альфа-Бизнес (оригинал)", "com.alfabank.alfabusiness", "12.3.1, апрель 2022"),
+        (564177498, "VK", "com.vk.vkclient", "8.183.1 ставится на iOS 27.3"),
+        (511310430, "Почта Mail", "ru.mail.mail", "15.92.0 ставится на iOS 27.3"),
+        (696551382, "Облако Mail", "ru.mail.cloud", "9.92.0 ставится на iOS 27.3"),
         (6769745089, "Семейный Онлайн (Сбер)", "", "июнь 2026"),
         (6836889555, "Вслед (Сбер)", "", "декабрь 2026"),
         (6827105501, "Strata Archeology (Т-Банк)", "", "декабрь 2026"),
@@ -22,6 +25,14 @@ pub fn builtin() -> Vec<HiddenApp> {
         note: note.into(),
     })
     .collect()
+}
+
+/// Встроенный список и свой, без повторов по ID.
+pub fn merged(custom: &[HiddenApp]) -> Vec<HiddenApp> {
+    let builtin = builtin();
+    let own: Vec<HiddenApp> =
+        custom.iter().filter(|c| !builtin.iter().any(|b| b.id == c.id)).cloned().collect();
+    builtin.into_iter().chain(own).collect()
 }
 
 pub fn default_path() -> PathBuf {
