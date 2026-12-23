@@ -28,7 +28,25 @@ The interface is in Russian only for now. Translations are welcome.
 
 ## Install
 
-You need a Mac and [Homebrew](https://brew.sh). There is no prebuilt download yet; one command builds the app.
+### Prebuilt app
+
+For Macs with Apple silicon (M1 or later).
+
+1. Install [Homebrew](https://brew.sh), open Terminal and run:
+
+   ```bash
+   brew install ipatool ideviceinstaller
+   ```
+
+   Without these tools IPA Desk opens but cannot sign in or install apps.
+
+2. Download `IPA-Desk-macos-arm64.zip` from the [latest release](https://github.com/sasha0basha-01/ipadesk/releases/latest), unzip it and move IPA Desk to Applications.
+3. Open the app. macOS warns that it cannot verify it, because the build has no paid Apple Developer signature. Close the warning.
+4. Open System Settings → Privacy & Security, find IPA Desk near the bottom and click Open Anyway. You only do this once.
+
+Prefer not to trust someone else's build? Build it yourself and there is no warning.
+
+### Build from source
 
 1. Install the tools:
 
