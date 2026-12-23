@@ -162,11 +162,15 @@ impl App {
         self.worker.devices();
     }
 
-    fn refresh_store(&mut self) {
+    /// Права проверяются по одному приложению, поэтому прошлые ответы Apple берём из файла.
+    fn refresh_store(&mut self, recheck: bool) {
+        let Load::Ready(account) = &self.account else { return };
+        self.licenses =
+            if recheck { Rights::new() } else { catalog::load_rights(&catalog::rights_path(), &account.email) };
         self.owned = Load::Busy;
-        self.licenses.clear();
         self.worker.purchases();
-        self.worker.licenses(self.hidden().iter().map(|h| h.id).collect());
+        let unknown = self.hidden().iter().map(|h| h.id).filter(|id| !self.licenses.contains_key(id)).collect();
+        self.worker.licenses(unknown);
     }
 
     fn load_installed(&mut self) {
@@ -221,7 +225,7 @@ impl App {
                     Ok(a) => {
                         self.login = LoginForm::default();
                         self.account = Load::Ready(a);
-                        self.refresh_store();
+                        self.refresh_store(false);
                     }
                     Err(e) if was_login => self.login.error = Some(e),
                     Err(e) => self.account = Load::Failed(e),
@@ -238,6 +242,11 @@ impl App {
             Event::Search(r) => self.found = r.into(),
             Event::License(id, r) => {
                 self.licenses.insert(id, r);
+                if let Load::Ready(a) = &self.account {
+                    if let Err(e) = catalog::save_rights(&catalog::rights_path(), &a.email, &self.licenses) {
+                        self.message = Some(e);
+                    }
+                }
             }
             Event::Versions(id, r) => {
                 if let Some(w) = self.versions.as_mut().filter(|w| w.app_id == id) {
@@ -329,7 +338,7 @@ impl App {
             if ui.button("Обновить").clicked() {
                 self.refresh_phone();
                 if matches!(self.account, Load::Ready(_)) {
-                    self.refresh_store();
+                    self.refresh_store(true);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| match &self.account {

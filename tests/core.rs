@@ -178,7 +178,7 @@ fn delisted_apps_are_found_next_to_purchases() {
         delisted_in_purchases(&hidden, owned, filter, |id| denied.contains(&id)).iter().map(|h| h.id).collect()
     };
     // Нашли по названию: показываем и без прав, чтобы было видно причину.
-    assert_eq!(names("аль", &[], &[6755696667]), [353127685, 555970430, 6755696667]);
+    assert_eq!(names("аль", &[], &[6755696667]), [353127685, 555970430, 6755696667, 1187815798, 1146857772]);
     // Без фильтра то, что поставить нельзя, список не засоряет.
     assert!(!names("", &[], &[6755696667]).contains(&6755696667));
     for (query, id) in [("сбер", 492224193), ("т-банк", 455652438), ("тинькофф", 455652438), ("вконтакте", 564177498)] {
@@ -257,4 +257,24 @@ fn available_apps_come_first() {
     rights.insert(3, Ok(5));
     let ids: Vec<u64> = sort_by_rights(vec![app(1), app(2), app(3)], &rights).iter().map(|h| h.id).collect();
     assert_eq!(ids, [3, 2, 1]);
+}
+
+#[test]
+fn rights_are_remembered_per_apple_id() {
+    let p = std::env::temp_dir().join(format!("ipadesk-rights-{}/r.json", std::process::id()));
+    let mut rights = Rights::new();
+    rights.insert(1, Ok(5));
+    rights.insert(2, Err(NO_RIGHTS.into()));
+    rights.insert(3, Err("нет сети".into()));
+    catalog::save_rights(&p, "a@x.ru", &rights).unwrap();
+    catalog::save_rights(&p, "b@x.ru", &Rights::new()).unwrap();
+    let back = catalog::load_rights(&p, "a@x.ru");
+    assert_eq!(back.get(&1), Some(&Ok(5)));
+    assert_eq!(back.get(&2), Some(&Err(NO_RIGHTS.to_owned())));
+    // Временный сбой не запоминаем: проверим в следующий раз.
+    assert!(!back.contains_key(&3));
+    assert!(catalog::load_rights(&p, "b@x.ru").is_empty());
+    std::fs::write(&p, "{").unwrap();
+    assert!(catalog::load_rights(&p, "a@x.ru").is_empty());
+    std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
 }
