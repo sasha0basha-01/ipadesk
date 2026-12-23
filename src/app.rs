@@ -423,7 +423,6 @@ impl App {
                 if hidden_row(ui, h, installed, self.licenses.get(&h.id), true) {
                     old_versions = Some((h.id, h.name.clone()));
                 }
-                ui.weak("Удалено из App Store");
                 return;
             }
             let a = rows[i - delisted.len()];
@@ -735,6 +734,12 @@ fn hidden_row(
     match license {
         _ if !signed_in => drop(ui.weak("Войдите в Apple ID")),
         None => drop(ui.spinner()),
+        Some(Err(e)) if e == NO_RIGHTS => {
+            ui.colored_label(RED, "Этот Apple ID его не скачивал").on_hover_text(
+                "Apple отдаёт удалённое приложение только тем Apple ID, которые скачивали его раньше. \
+                 Войдите под тем Apple ID, с которым ставили это приложение.",
+            );
+        }
         Some(Err(e)) => drop(ui.colored_label(RED, "Недоступно").on_hover_text(e)),
         Some(Ok(_)) => {
             choose = ui.button("Выбрать версию…").clicked();

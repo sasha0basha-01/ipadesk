@@ -247,7 +247,7 @@ pub fn matches_filter(filter: &str, name: &str, bundle: &str) -> bool {
 }
 
 /// Удалённые из App Store приложения для вкладки покупок: Apple их там не показывает.
-/// `denied` отсекает те, на которые у Apple ID точно нет прав.
+/// `denied`: на приложение точно нет прав. Такие видны, только если их искали по названию.
 pub fn delisted_in_purchases<'a>(
     hidden: &'a [HiddenApp],
     owned: &[StoreApp],
@@ -257,7 +257,7 @@ pub fn delisted_in_purchases<'a>(
     hidden
         .iter()
         .filter(|h| matches_filter(filter, &h.name, &h.bundle_id))
-        .filter(|h| !denied(h.id) && !owned.iter().any(|o| o.id == h.id))
+        .filter(|h| (!filter.is_empty() || !denied(h.id)) && !owned.iter().any(|o| o.id == h.id))
         .collect()
 }
 
