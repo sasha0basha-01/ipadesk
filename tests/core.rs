@@ -296,3 +296,12 @@ fn status_filter_selects_apps() {
     assert_eq!(shown(StatusFilter::Installed), [false, true, true]);
     assert_eq!(shown(StatusFilter::NotInstalled), [true, false, false]);
 }
+
+#[test]
+fn bundled_tools_are_looked_up_only_inside_the_app() {
+    use ipadesk::process::bundled;
+    use std::path::{Path, PathBuf};
+    let app = Path::new("/Applications/IPA Desk.app/Contents/MacOS/ipadesk");
+    assert_eq!(bundled(app, "bin"), Some(PathBuf::from("/Applications/IPA Desk.app/Contents/Helpers/bin")));
+    assert_eq!(bundled(Path::new("/code/target/release/ipadesk"), "bin"), None);
+}

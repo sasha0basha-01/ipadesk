@@ -4,7 +4,7 @@
 
 use libloading::{Library, Symbol};
 use std::ffi::{c_char, c_int, c_void, CString};
-use std::path::Path;
+use std::path::PathBuf;
 use std::ptr::null_mut;
 
 pub const DOMAIN: &str = "com.apple.mobile.wireless_lockdown";
@@ -14,12 +14,13 @@ const LOOKUP_USB: c_int = 1 << 1;
 type Handle = *mut c_void;
 
 fn open(name: &str) -> Result<Library, String> {
-    let path = ["/opt/homebrew/lib", "/usr/local/lib"]
-        .iter()
-        .map(|d| Path::new(d).join(name))
+    let path = crate::process::bundled_here("lib")
+        .into_iter()
+        .chain(["/opt/homebrew/lib", "/usr/local/lib"].map(PathBuf::from))
+        .map(|d| d.join(name))
         .find(|p| p.exists())
         .ok_or_else(|| format!("Не найдена {name}. Установите: brew install libimobiledevice"))?;
-    // SAFETY: библиотека Homebrew не выполняет опасного кода при загрузке.
+    // SAFETY: libimobiledevice не выполняет опасного кода при загрузке.
     unsafe { Library::new(path) }.map_err(|e| e.to_string())
 }
 

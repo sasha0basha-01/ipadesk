@@ -30,28 +30,20 @@ The interface is in Russian only for now. Translations are welcome.
 
 ### Prebuilt app
 
-For Macs with Apple silicon (M1 or later).
+For Macs with Apple silicon (M1 or later). Everything is included; you do not need Homebrew or Terminal.
 
-1. Install [Homebrew](https://brew.sh), open Terminal and run:
-
-   ```bash
-   brew install ipatool ideviceinstaller
-   ```
-
-   Without these tools IPA Desk opens but cannot sign in or install apps.
-
-2. Download `IPA-Desk-macos-arm64.zip` from the [latest release](https://github.com/sasha0basha-01/ipadesk/releases/latest), unzip it and move IPA Desk to Applications.
-3. Open the app. macOS warns that it cannot verify it, because the build has no paid Apple Developer signature. Close the warning.
-4. Open System Settings → Privacy & Security, find IPA Desk near the bottom and click Open Anyway. You only do this once.
+1. Download `IPA-Desk-macos-arm64.zip` from the [latest release](https://github.com/sasha0basha-01/ipadesk/releases/latest), unzip it and move IPA Desk to Applications.
+2. Open the app. macOS warns that it cannot verify it, because the build has no paid Apple Developer signature. Close the warning.
+3. Open System Settings → Privacy & Security, find IPA Desk near the bottom and click Open Anyway. You only do this once.
 
 Prefer not to trust someone else's build? Build it yourself and there is no warning.
 
 ### Build from source
 
-1. Install the tools:
+1. Install [Homebrew](https://brew.sh) and the build tools:
 
    ```bash
-   brew install ipatool ideviceinstaller rust
+   brew install rust cmake pkgconf
    ```
 
 2. Get the code:
@@ -60,7 +52,7 @@ Prefer not to trust someone else's build? Build it yourself and there is no warn
    git clone https://github.com/sasha0basha-01/ipadesk.git
    ```
 
-3. Build the app (takes a few minutes):
+3. Build the app (takes a few minutes). The script downloads the tools' sources, verifies their checksums and builds them:
 
    ```bash
    ./ipadesk/packaging/build-app.sh
@@ -112,7 +104,9 @@ You only see apps you have rights to and apps you added by hand.
 - **[libimobiledevice](https://libimobiledevice.org)** and `ideviceinstaller` talk to the iPhone and install apps.
 - **[egui](https://github.com/emilk/egui)** draws the window.
 
-No code from these projects is copied here; the tools are installed separately. Thanks to their authors.
+Thanks to their authors.
+
+The prebuilt app includes the tools as separate files (`Contents/Helpers`). `ipatool` comes unchanged from its official release; the rest is built from unmodified official sources by [`packaging/build-tools.sh`](packaging/build-tools.sh). License texts are inside the app in `Contents/Resources/Licenses`, and the sources are attached to each release.
 
 ## Development
 
@@ -128,6 +122,6 @@ cargo run -- --check
 
 ## License
 
-[MIT](LICENSE): free to use, change and share.
+[MIT](LICENSE): free to use, change and share. The included tools keep their own licenses: `ipatool` is MIT, `ideviceinstaller` is GPL-2.0 or later, the libimobiledevice libraries are LGPL-2.1 or later, OpenSSL is Apache-2.0 and libzip is BSD-3-Clause.
 
 This project is not affiliated with Apple or with the owners of the apps mentioned. All names belong to their owners.

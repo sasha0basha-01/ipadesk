@@ -1,10 +1,13 @@
 //! Запуск внешних программ с потоковым чтением вывода и предельным временем.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Once;
 use std::time::{Duration, Instant};
+
+const FIRST_RUN_LIMIT: Duration = Duration::from_secs(120);
 
 pub struct Output {
     pub ok: bool,
@@ -18,18 +21,57 @@ impl Output {
     }
 }
 
-/// Из Finder PATH пустой, поэтому пути Homebrew проверяются явно.
+/// Папка с утилитами внутри IPA Desk.app: `Contents/Helpers/{bin,lib}`.
+pub fn bundled(exe: &Path, sub: &str) -> Option<PathBuf> {
+    let contents = exe.parent()?.parent()?;
+    contents.ends_with("Contents").then(|| contents.join("Helpers").join(sub))
+}
+
+/// То же для запущенной программы; при запуске через cargo вложенных утилит нет.
+pub fn bundled_here(sub: &str) -> Option<PathBuf> {
+    bundled(&std::env::current_exe().ok()?, sub)
+}
+
+/// Сначала вложенные утилиты, потом Homebrew. Из Finder PATH пустой,
+/// поэтому пути Homebrew проверяются явно.
 pub fn find_tool(name: &str) -> Result<PathBuf, String> {
     let from_path = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .unwrap_or_default();
-    ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-        .iter()
-        .map(PathBuf::from)
+    bundled_here("bin")
+        .into_iter()
+        .chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from))
         .chain(from_path)
         .map(|d| d.join(name))
         .find(|p| p.is_file())
         .ok_or_else(|| format!("Не найдена программа {name}. Установите: brew install ipatool ideviceinstaller"))
+}
+
+/// Первый запуск каждой новой утилиты macOS задерживает на свою проверку,
+/// иногда на десятки секунд. Без ожидания короткие команды к iPhone
+/// обрывались бы по времени сразу после установки IPA Desk.
+fn wait_for_first_run_check() {
+    static DONE: Once = Once::new();
+    DONE.call_once(|| {
+        let Some(dir) = bundled_here("bin") else { return };
+        let started = Instant::now();
+        let mut running: Vec<_> = ["ipatool", "idevice_id", "ideviceinfo", "ideviceinstaller"]
+            .iter()
+            .filter_map(|tool| {
+                Command::new(dir.join(tool))
+                    .arg("--version")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .ok()
+            })
+            .collect();
+        while !running.is_empty() && started.elapsed() < FIRST_RUN_LIMIT {
+            std::thread::sleep(Duration::from_millis(20));
+            running.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+        }
+    });
 }
 
 /// `on_tick` получает новую порцию вывода либо пустую строку раз в полсекунды.
@@ -39,6 +81,7 @@ pub fn run(
     limit: Duration,
     mut on_tick: impl FnMut(&str),
 ) -> Result<Output, String> {
+    wait_for_first_run_check();
     let mut child = Command::new(find_tool(tool)?)
         .args(args)
         .stdin(Stdio::null())
