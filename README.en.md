@@ -36,6 +36,8 @@ For Macs with Apple silicon (M1 or later). Everything is included; you do not ne
 2. Open the app. macOS warns that it cannot verify it, because the build has no paid Apple Developer signature. Close the warning.
 3. Open System Settings → Privacy & Security, find IPA Desk near the bottom and click Open Anyway. You only do this once.
 
+The very first launch can take up to a minute while macOS checks the included tools.
+
 Prefer not to trust someone else's build? Build it yourself and there is no warning.
 
 ### Build from source
@@ -90,6 +92,7 @@ You only see apps you have rights to and apps you added by hand.
 
 - If you never downloaded an app with your Apple ID, you cannot install it once it is removed. IPA Desk does not bypass Apple's protection.
 - An old version may not run on a new iOS, or its service may demand an update.
+- IPA Desk treats an app as removed if it is missing from both the Russian and US App Stores. An app sold only in another country's store will therefore also be listed as removed. You can still install it.
 - Tested on an Apple Silicon Mac with macOS 26 and an iPhone with iOS 27.3. Not tested on Intel.
 
 ## Privacy and security
@@ -123,6 +126,8 @@ Check the connection to Apple and the iPhone without installing anything:
 ```bash
 cargo run -- --check
 ```
+
+Version history (in Russian): [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
