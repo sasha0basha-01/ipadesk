@@ -89,8 +89,8 @@ You only see apps you have rights to and apps you added by hand.
 
 ## Based on
 
-- **[ipatool-sapfix](https://github.com/maksimryabkin/ipatool-sapfix)** by Maksim Ryabkin is where this project started. It got `ipatool` working again on the Mac after Apple changed sign-in and error 403 appeared.
-- **[ipatool](https://github.com/majd/ipatool)** by Majd Alfhaily now supports the new sign-in too, so IPA Desk runs on the official version. It handles sign-in, history and downloads.
+- **[ipatool-sapfix](https://github.com/maksimryabkin/ipatool-sapfix)** by [@maksimryabkin](https://github.com/maksimryabkin) is where this project started. It got `ipatool` working again on the Mac after Apple changed sign-in and error 403 appeared.
+- **[ipatool](https://github.com/majd/ipatool)** by [@majd](https://github.com/majd) now supports the new sign-in too, so IPA Desk runs on the official version. It handles sign-in, history and downloads.
 - **[libimobiledevice](https://libimobiledevice.org)** and `ideviceinstaller` talk to the iPhone and install apps.
 - **[egui](https://github.com/emilk/egui)** draws the window.
 

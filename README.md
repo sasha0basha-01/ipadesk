@@ -88,8 +88,8 @@
 
 ## На чём основано
 
-- **[ipatool-sapfix](https://github.com/maksimryabkin/ipatool-sapfix)** Максима Рябкина: с него начался этот проект. Он вернул работу `ipatool` на Mac, когда Apple изменила вход и появилась ошибка 403.
-- **[ipatool](https://github.com/majd/ipatool)** Маджда Альфайли: поддержка нового входа теперь есть и в нём, поэтому IPA Desk работает через официальную версию. Вход, история и скачивание идут через неё.
+- **[ipatool-sapfix](https://github.com/maksimryabkin/ipatool-sapfix)** (автор [@maksimryabkin](https://github.com/maksimryabkin)): с него начался этот проект. Он вернул работу `ipatool` на Mac, когда Apple изменила вход и появилась ошибка 403.
+- **[ipatool](https://github.com/majd/ipatool)** (автор [@majd](https://github.com/majd)): поддержка нового входа теперь есть и в нём, поэтому IPA Desk работает через официальную версию. Вход, история и скачивание идут через неё.
 - **[libimobiledevice](https://libimobiledevice.org)** и `ideviceinstaller`: связь с iPhone и установка.
 - **[egui](https://github.com/emilk/egui)**: окно программы.
 
