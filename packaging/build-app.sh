@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release
 app="dist/IPA Desk.app/Contents"
-mkdir -p "$app/MacOS"
+mkdir -p "$app/MacOS" "$app/Resources"
+cp packaging/AppIcon.icns "$app/Resources/AppIcon.icns"
 cp target/release/ipadesk "$app/MacOS/ipadesk"
 cat > "$app/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -12,6 +13,7 @@ cat > "$app/Info.plist" <<'P'
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>ipadesk</string>
 <key>CFBundleIdentifier</key><string>local.ipadesk</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleName</key><string>IPA Desk</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>

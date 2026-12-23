@@ -9,7 +9,9 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([980.0, 680.0])
-            .with_min_inner_size([760.0, 480.0]),
+            .with_min_inner_size([760.0, 480.0])
+            // Пустая иконка: иначе eframe заменит в Dock AppIcon.icns на свою.
+            .with_icon(egui::IconData::default()),
         ..Default::default()
     };
     eframe::run_native("IPA Desk", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
