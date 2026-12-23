@@ -12,6 +12,9 @@ const QUICK: Duration = Duration::from_secs(60);
 const CONNECT: Duration = Duration::from_secs(8);
 const LONG: Duration = Duration::from_secs(60 * 60);
 const PAGE: usize = 100;
+const LOOKUP: usize = 100;
+/// Приложение считается удалённым, если его нет ни в одном из этих магазинов.
+const STORES: [&str; 2] = ["ru", "us"];
 const KEYCHAIN_PAUSES: [Duration; 3] =
     [Duration::from_millis(300), Duration::from_millis(700), Duration::from_millis(1500)];
 pub const DAMAGED: &str = "Пакет повреждён";
@@ -201,6 +204,26 @@ pub fn installed(udid: &str) -> Result<Vec<InstalledApp>, String> {
         "-a", "CFBundleIdentifier", "-a", "CFBundleDisplayName", "-a", "CFBundleShortVersionString",
     ]);
     parse_installed(&check(run("ideviceinstaller", &args, QUICK, |_| {})?)?.stdout)
+}
+
+/// Приложения с iPhone, которых больше нет в App Store и ещё нет в списке `known`.
+pub fn scan_phone(udid: &str, known: &[HiddenApp]) -> Result<Vec<HiddenApp>, String> {
+    let mut args = address(udid, is_wireless(udid)?);
+    args.extend([
+        "list", "--user", "--xml",
+        "-a", "CFBundleIdentifier", "-a", "CFBundleDisplayName", "-a", "iTunesMetadata",
+    ]);
+    let found = parse_phone_store_ids(&check(run("ideviceinstaller", &args, QUICK, |_| {})?)?.stdout)?;
+    let mut live = Vec::new();
+    for page in found.chunks(LOOKUP) {
+        let ids = page.iter().map(|h| h.id.to_string()).collect::<Vec<_>>().join(",");
+        for country in STORES {
+            let url = format!("https://itunes.apple.com/lookup?country={country}&id={ids}");
+            let out = check(run("curl", &["-sSf", "-m", "30", &url], QUICK, |_| {})?)?;
+            live.extend(parse_lookup(&String::from_utf8_lossy(&out.stdout))?);
+        }
+    }
+    Ok(new_delisted(&found, &live, known))
 }
 
 pub fn install(udid: &str, ipa: &Path, mut progress: impl FnMut(f32)) -> Result<(), String> {

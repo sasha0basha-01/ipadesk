@@ -195,6 +195,58 @@ pub fn parse_installed(xml: &[u8]) -> Result<Vec<InstalledApp>, String> {
     Ok(apps)
 }
 
+/// Номера App Store, которые iPhone хранит для установленных приложений.
+/// Приложения без номера (например, из Xcode) пропускаются.
+pub fn parse_phone_store_ids(xml: &[u8]) -> Result<Vec<HiddenApp>, String> {
+    let list = plist::Value::from_reader_xml(xml).map_err(|e| e.to_string())?;
+    let list = list.into_array().ok_or("список приложений имеет неожиданный формат")?;
+    Ok(list
+        .into_iter()
+        .filter_map(plist::Value::into_dictionary)
+        .filter_map(|d| {
+            let raw = d.get("iTunesMetadata")?.as_data()?;
+            let meta = plist::Value::from_reader(std::io::Cursor::new(raw)).ok()?;
+            let id = meta.as_dictionary()?.get("itemId")?.as_unsigned_integer().filter(|id| *id > 0)?;
+            let get = |k: &str| d.get(k).and_then(|v| v.as_string()).map(str::to_owned);
+            let bundle_id = get("CFBundleIdentifier")?;
+            Some(HiddenApp {
+                id,
+                name: get("CFBundleDisplayName").unwrap_or_else(|| bundle_id.clone()),
+                bundle_id,
+                note: "найдено на iPhone".into(),
+            })
+        })
+        .collect())
+}
+
+/// Номера приложений, которые сейчас есть в App Store, из ответа itunes.apple.com/lookup.
+pub fn parse_lookup(json: &str) -> Result<Vec<u64>, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| "App Store не ответил на проверку")?;
+    let list = v.get("results").and_then(|r| r.as_array()).ok_or("App Store не ответил на проверку")?;
+    Ok(list.iter().filter_map(|a| a.get("trackId")?.as_u64()).collect())
+}
+
+/// Приложения с iPhone, которых нет ни в App Store, ни в нашем списке.
+pub fn new_delisted(found: &[HiddenApp], live: &[u64], known: &[HiddenApp]) -> Vec<HiddenApp> {
+    found
+        .iter()
+        .filter(|h| !live.contains(&h.id) && !known.iter().any(|k| k.id == h.id))
+        .cloned()
+        .collect()
+}
+
+pub type Rights = std::collections::HashMap<u64, Result<usize, String>>;
+
+/// Сначала доступные этому Apple ID, затем ещё не проверенные, затем недоступные.
+pub fn sort_by_rights(mut apps: Vec<HiddenApp>, rights: &Rights) -> Vec<HiddenApp> {
+    apps.sort_by_key(|h| match rights.get(&h.id) {
+        Some(Ok(_)) => 0,
+        None => 1,
+        Some(Err(_)) => 2,
+    });
+    apps
+}
+
 /// Процент из строк вида "Install: CopyingFile (40%)".
 pub fn parse_percent(line: &str) -> Option<f32> {
     let end = line.rfind("%)")?;

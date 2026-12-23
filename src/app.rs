@@ -4,7 +4,7 @@ use crate::catalog;
 use crate::model::*;
 use crate::worker::{Event, Job, JobState, Source, Worker};
 use eframe::egui::{self, Align, Button, Color32, Label, RichText, ScrollArea, TextEdit, Ui};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -97,7 +97,9 @@ pub struct App {
     owned: Load<Vec<StoreApp>>,
     found: Load<Vec<StoreApp>>,
     custom: Vec<HiddenApp>,
-    licenses: HashMap<u64, Result<usize, String>>,
+    licenses: Rights,
+    /// iPhone, которые уже проверены на удалённые приложения.
+    scanned: HashSet<String>,
     new_id: String,
     new_name: String,
     versions: Option<VersionsWindow>,
@@ -132,7 +134,8 @@ impl App {
             owned: Load::Idle,
             found: Load::Idle,
             custom,
-            licenses: HashMap::new(),
+            licenses: Rights::new(),
+            scanned: HashSet::new(),
             new_id: String::new(),
             new_name: String::new(),
             versions: None,
@@ -189,8 +192,27 @@ impl App {
                 self.devices = r.into();
                 self.load_installed();
             }
-            Event::Installed(udid, r) if Some(&udid) == self.udid.as_ref() => self.installed = r.into(),
+            Event::Installed(udid, r) if Some(&udid) == self.udid.as_ref() => {
+                if r.is_ok() && self.scanned.insert(udid.clone()) {
+                    self.worker.scan_phone(udid, self.hidden());
+                }
+                self.installed = r.into();
+            }
             Event::Installed(..) => {}
+            Event::Scanned(_, Ok(found)) => {
+                // Два iPhone могли проверяться одновременно: повторы отбрасываем.
+                let found = new_delisted(&found, &[], &self.hidden());
+                if found.is_empty() {
+                    return;
+                }
+                let ids = found.iter().map(|h| h.id).collect();
+                self.set_custom(self.custom.iter().cloned().chain(found).collect());
+                if matches!(self.account, Load::Ready(_)) {
+                    self.worker.licenses(ids);
+                }
+            }
+            // Нет связи: повторим при следующем обновлении списка.
+            Event::Scanned(udid, Err(_)) => drop(self.scanned.remove(&udid)),
             Event::Account(r) => {
                 let was_login = std::mem::take(&mut self.login.busy);
                 self.login.need_code = None;
@@ -408,7 +430,7 @@ impl App {
         let owned: &[StoreApp] = if let Load::Ready(o) = &self.owned { o } else { &[] };
         let rows: Vec<&StoreApp> = apps.iter().filter(|a| matches_filter(&filter, &a.name, &a.bundle_id)).collect();
         // Apple не включает удалённые приложения в покупки, поэтому добавляем их сами.
-        let hidden = if search { Vec::new() } else { self.hidden() };
+        let hidden = if search { Vec::new() } else { sort_by_rights(self.hidden(), &self.licenses) };
         let denied = |id| matches!(self.licenses.get(&id), Some(Err(e)) if e == NO_RIGHTS);
         let delisted = delisted_in_purchases(&hidden, owned, &filter, denied);
         let total = delisted.len() + rows.len();
@@ -484,7 +506,8 @@ impl App {
     }
 
     fn hidden_tab(&mut self, ui: &mut Ui) {
-        ui.label("Этих приложений нет в поиске и покупках. Поставить можно те, что этот Apple ID уже скачивал раньше.");
+        ui.label("Программа сама проверяет, что доступно вашему Apple ID, и находит удалённые приложения на подключённом iPhone.");
+        ui.label("Есть старый iPhone? Подключите его: приложения с него попадут в этот список.");
         ui.horizontal(|ui| {
             ui.add(TextEdit::singleline(&mut self.new_id).hint_text("ID или ссылка App Store").desired_width(280.0));
             ui.add(TextEdit::singleline(&mut self.new_name).hint_text("Название").desired_width(180.0));
@@ -492,17 +515,33 @@ impl App {
                 self.add_hidden();
             }
         });
-        let apps = self.hidden();
+        filter_box(ui, &mut self.filter);
+        let filter = self.filter.to_lowercase();
+        let all = sort_by_rights(self.hidden(), &self.licenses);
         let installed: &[InstalledApp] = if let Load::Ready(i) = &self.installed { i } else { &[] };
         let signed_in = matches!(self.account, Load::Ready(_));
         let (mut versions, mut remove) = (None, None);
-        let builtin = catalog::builtin().len();
+        let builtin = catalog::builtin();
+        if signed_in {
+            let checked = all.iter().filter(|h| self.licenses.contains_key(&h.id)).count();
+            let available = all.iter().filter(|h| matches!(self.licenses.get(&h.id), Some(Ok(_)))).count();
+            ui.horizontal(|ui| {
+                if checked < all.len() {
+                    ui.spinner();
+                    ui.label(format!("Проверяю: {checked} из {}. Доступно: {available}", all.len()));
+                } else {
+                    ui.label(format!("Доступно вашему Apple ID: {available} из {}", all.len()));
+                }
+            });
+        }
+        let apps: Vec<HiddenApp> =
+            all.into_iter().filter(|h| matches_filter(&filter, &h.name, &h.bundle_id)).collect();
         list(ui, apps.len(), |ui, i| {
             let h = &apps[i];
             if hidden_row(ui, h, installed, self.licenses.get(&h.id), signed_in) {
                 versions = Some((h.id, h.name.clone()));
             }
-            if i >= builtin && ui.button("Убрать").clicked() {
+            if !builtin.iter().any(|b| b.id == h.id) && ui.button("Убрать").clicked() {
                 remove = Some(h.id);
             }
         });

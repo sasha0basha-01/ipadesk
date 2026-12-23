@@ -205,3 +205,56 @@ fn builtin_catalog_has_no_duplicates_and_wins_over_custom() {
         assert!(ids.contains(&id));
     }
 }
+
+#[test]
+fn store_ids_are_read_from_phone_metadata() {
+    let meta = |id: u64| {
+        let mut d = plist::Dictionary::new();
+        d.insert("itemId".into(), plist::Value::Integer(id.into()));
+        let mut raw = Vec::new();
+        plist::Value::Dictionary(d).to_writer_binary(&mut raw).unwrap();
+        plist::Value::Data(raw)
+    };
+    let row = |name: &str, bundle: &str, metadata: Option<plist::Value>| {
+        let mut d = plist::Dictionary::new();
+        d.insert("CFBundleDisplayName".into(), name.into());
+        d.insert("CFBundleIdentifier".into(), bundle.into());
+        if let Some(m) = metadata {
+            d.insert("iTunesMetadata".into(), m);
+        }
+        plist::Value::Dictionary(d)
+    };
+    let list = plist::Value::Array(vec![
+        row("S7", "ru.s7", Some(meta(111222333))),
+        row("Из Xcode", "dev.app", None),
+        row("Битое", "bad.app", Some(plist::Value::Data(b"junk".to_vec()))),
+    ]);
+    let mut xml = Vec::new();
+    list.to_writer_xml(&mut xml).unwrap();
+    let apps = parse_phone_store_ids(&xml).unwrap();
+    assert_eq!(apps.len(), 1);
+    assert_eq!((apps[0].id, apps[0].name.as_str(), apps[0].bundle_id.as_str()), (111222333, "S7", "ru.s7"));
+}
+
+#[test]
+fn live_apps_are_not_reported_as_delisted() {
+    let app = |id| HiddenApp { id, name: id.to_string(), bundle_id: String::new(), note: String::new() };
+    let found = vec![app(1), app(2), app(3)];
+    let page = r#"{"resultCount":1,"results":[{"trackId":2,"trackName":"x"}]}"#;
+    let live = parse_lookup(page).unwrap();
+    assert_eq!(live, [2]);
+    let left: Vec<u64> = new_delisted(&found, &live, &[app(3)]).iter().map(|h| h.id).collect();
+    assert_eq!(left, [1]);
+    // Сбой магазина не должен превратить все приложения в «удалённые».
+    assert!(parse_lookup("<html>503</html>").is_err());
+}
+
+#[test]
+fn available_apps_come_first() {
+    let app = |id| HiddenApp { id, name: id.to_string(), bundle_id: String::new(), note: String::new() };
+    let mut rights = std::collections::HashMap::new();
+    rights.insert(1, Err(NO_RIGHTS.to_owned()));
+    rights.insert(3, Ok(5));
+    let ids: Vec<u64> = sort_by_rights(vec![app(1), app(2), app(3)], &rights).iter().map(|h| h.id).collect();
+    assert_eq!(ids, [3, 2, 1]);
+}

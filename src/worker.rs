@@ -14,6 +14,8 @@ const POLL: Duration = Duration::from_secs(5);
 pub enum Event {
     Devices(Result<Vec<Device>, String>),
     Installed(String, Result<Vec<InstalledApp>, String>),
+    /// Удалённые из App Store приложения, найденные на iPhone.
+    Scanned(String, Result<Vec<HiddenApp>, String>),
     Account(Result<Account, String>),
     LoggedOut(Result<(), String>),
     NeedCode(bool),
@@ -124,6 +126,12 @@ impl Worker {
         self.spawn(move || {
             let r = tools::installed(&udid);
             Event::Installed(udid, r)
+        });
+    }
+    pub fn scan_phone(&self, udid: String, known: Vec<HiddenApp>) {
+        self.spawn(move || {
+            let r = tools::scan_phone(&udid, &known);
+            Event::Scanned(udid, r)
         });
     }
     pub fn account(&self) {

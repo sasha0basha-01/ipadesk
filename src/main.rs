@@ -35,6 +35,9 @@ fn check() {
     });
     for d in devices.unwrap_or_default() {
         show("Установлено", tools::installed(&d.udid), |a| a.len().to_string());
+        show("Удалённые из App Store, которых нет в каталоге", tools::scan_phone(&d.udid, &catalog::builtin()), |a| {
+            a.iter().map(|h| format!("{} ({})", h.name, h.id)).collect::<Vec<_>>().join(", ")
+        });
     }
     show("Доступно по покупкам", tools::purchases(), |a| a.len().to_string());
     for h in catalog::builtin() {
