@@ -172,23 +172,40 @@ fn name_is_taken_from_store_link() {
 }
 
 #[test]
-fn delisted_apps_are_found_next_to_purchases() {
+fn only_apps_of_this_apple_id_are_listed() {
     let hidden = catalog::merged(&[]);
-    let names = |filter: &str, owned: &[StoreApp], denied: &[u64]| -> Vec<u64> {
-        delisted_in_purchases(&hidden, owned, filter, |id| denied.contains(&id)).iter().map(|h| h.id).collect()
+    let rights = Rights::from([
+        (353127685, Ok(257)),
+        (455652438, Ok(236)),
+        (564177498, Ok(520)),
+        (472951966, Err(NO_RIGHTS.to_owned())),
+    ]);
+    let ids = |filter: &str, owned: &[StoreApp]| -> Vec<u64> {
+        delisted_in_purchases(&hidden, owned, filter, &rights).iter().map(|h| h.id).collect()
     };
-    // Нашли по названию: показываем и без прав, чтобы было видно причину.
-    assert_eq!(names("аль", &[], &[6755696667]), [353127685, 555970430, 6755696667, 1187815798, 1146857772]);
-    // Без фильтра то, что поставить нельзя, список не засоряет.
-    assert!(!names("", &[], &[6755696667]).contains(&6755696667));
-    for (query, id) in [("сбер", 492224193), ("т-банк", 455652438), ("тинькофф", 455652438), ("вконтакте", 564177498)] {
-        assert_eq!(names(query, &[], &[]).first(), Some(&id), "{query}");
-    }
-    assert_eq!(names("vkclient", &[], &[]), [564177498]);
-    assert!(names("нет такого", &[], &[]).is_empty());
-    // Уже есть в покупках: второй раз не показывать.
+    // Справочник сам по себе не показывается: ни «нет прав», ни «ещё не проверено».
+    assert_eq!(ids("", &[]), [455652438, 353127685, 564177498]);
+    assert!(ids("втб", &[]).is_empty());
+    assert!(ids("сбер", &[]).is_empty());
+    assert_eq!(ids("т-банк", &[]), [455652438]);
+    assert_eq!(ids("вконтакте", &[]), [564177498]);
+    // Уже есть в истории покупок: второй раз не показывать.
     let bought = StoreApp { id: 564177498, ..app("com.vk.vkclient", "8") };
-    assert!(names("vkclient", &[bought], &[]).is_empty());
+    assert!(ids("вконтакте", &[bought]).is_empty());
+}
+
+#[test]
+fn delisted_tab_keeps_only_own_apps_and_manual_additions() {
+    let app = |id, note: &str| HiddenApp { id, name: id.to_string(), bundle_id: String::new(), note: note.into() };
+    let by_hand = app(900000001, "");
+    let from_phone = app(900000002, FOUND_ON_PHONE);
+    let custom = [by_hand, from_phone];
+    let mut rights = Rights::from([(492224193, Ok(242)), (900000001, Err(NO_RIGHTS.into())), (900000002, Err(NO_RIGHTS.into()))]);
+    let ids = |rights: &Rights| -> Vec<u64> { visible_delisted(&catalog::merged(&custom), &custom, rights).iter().map(|h| h.id).collect() };
+    // Добавленное вручную видно и без прав, иначе непонятно, куда оно делось.
+    assert_eq!(ids(&rights), [492224193, 900000001]);
+    rights.insert(900000002, Ok(3));
+    assert_eq!(ids(&rights), [492224193, 900000002, 900000001]);
 }
 
 #[test]
@@ -247,16 +264,6 @@ fn live_apps_are_not_reported_as_delisted() {
     assert_eq!(left, [1]);
     // Сбой магазина не должен превратить все приложения в «удалённые».
     assert!(parse_lookup("<html>503</html>").is_err());
-}
-
-#[test]
-fn available_apps_come_first() {
-    let app = |id| HiddenApp { id, name: id.to_string(), bundle_id: String::new(), note: String::new() };
-    let mut rights = std::collections::HashMap::new();
-    rights.insert(1, Err(NO_RIGHTS.to_owned()));
-    rights.insert(3, Ok(5));
-    let ids: Vec<u64> = sort_by_rights(vec![app(1), app(2), app(3)], &rights).iter().map(|h| h.id).collect();
-    assert_eq!(ids, [3, 2, 1]);
 }
 
 #[test]

@@ -213,7 +213,7 @@ pub fn parse_phone_store_ids(xml: &[u8]) -> Result<Vec<HiddenApp>, String> {
                 id,
                 name: get("CFBundleDisplayName").unwrap_or_else(|| bundle_id.clone()),
                 bundle_id,
-                note: "найдено на iPhone".into(),
+                note: FOUND_ON_PHONE.into(),
             })
         })
         .collect())
@@ -236,16 +236,6 @@ pub fn new_delisted(found: &[HiddenApp], live: &[u64], known: &[HiddenApp]) -> V
 }
 
 pub type Rights = std::collections::HashMap<u64, Result<usize, String>>;
-
-/// Сначала доступные этому Apple ID, затем ещё не проверенные, затем недоступные.
-pub fn sort_by_rights(mut apps: Vec<HiddenApp>, rights: &Rights) -> Vec<HiddenApp> {
-    apps.sort_by_key(|h| match rights.get(&h.id) {
-        Some(Ok(_)) => 0,
-        None => 1,
-        Some(Err(_)) => 2,
-    });
-    apps
-}
 
 /// Процент из строк вида "Install: CopyingFile (40%)".
 pub fn parse_percent(line: &str) -> Option<f32> {
@@ -298,19 +288,31 @@ pub fn matches_filter(filter: &str, name: &str, bundle: &str) -> bool {
     filter.is_empty() || name.to_lowercase().contains(filter) || bundle.to_lowercase().contains(filter)
 }
 
-/// Удалённые из App Store приложения для вкладки покупок: Apple их там не показывает.
-/// `denied`: на приложение точно нет прав. Такие видны, только если их искали по названию.
+/// Удалённые из App Store приложения, которые этот Apple ID уже ставил.
+/// Часть таких приложений Apple вычёркивает из истории покупок, и мы возвращаем их в список.
 pub fn delisted_in_purchases<'a>(
     hidden: &'a [HiddenApp],
     owned: &[StoreApp],
     filter: &str,
-    denied: impl Fn(u64) -> bool,
+    rights: &Rights,
 ) -> Vec<&'a HiddenApp> {
     hidden
         .iter()
         .filter(|h| matches_filter(filter, &h.name, &h.bundle_id))
-        .filter(|h| (!filter.is_empty() || !denied(h.id)) && !owned.iter().any(|o| o.id == h.id))
+        .filter(|h| matches!(rights.get(&h.id), Some(Ok(_))) && !owned.iter().any(|o| o.id == h.id))
         .collect()
+}
+
+pub const FOUND_ON_PHONE: &str = "найдено на iPhone";
+
+/// Вкладка удалённых: приложения этого Apple ID, а ниже добавленные вручную без прав.
+/// Каталог номеров нужен только для проверки и сам не показывается.
+pub fn visible_delisted(all: &[HiddenApp], custom: &[HiddenApp], rights: &Rights) -> Vec<HiddenApp> {
+    let available = |h: &&HiddenApp| matches!(rights.get(&h.id), Some(Ok(_)));
+    let by_hand = |h: &&HiddenApp| h.note != FOUND_ON_PHONE && custom.iter().any(|c| c.id == h.id);
+    let own = all.iter().filter(available);
+    let rest = all.iter().filter(|h| !available(h) && by_hand(h));
+    own.chain(rest).cloned().collect()
 }
 
 pub fn tail(s: &str) -> String {

@@ -365,7 +365,7 @@ impl App {
         ui.horizontal(|ui| {
             for (tab, title) in [
                 (Tab::OnPhone, "На iPhone"),
-                (Tab::Owned, "Мои покупки"),
+                (Tab::Owned, "Все мои приложения"),
                 (Tab::Hidden, "Удалённые из App Store"),
                 (Tab::Search, "Поиск в App Store"),
             ] {
@@ -439,11 +439,15 @@ impl App {
         let owned: &[StoreApp] = if let Load::Ready(o) = &self.owned { o } else { &[] };
         let rows: Vec<&StoreApp> = apps.iter().filter(|a| matches_filter(&filter, &a.name, &a.bundle_id)).collect();
         // Apple не включает удалённые приложения в покупки, поэтому добавляем их сами.
-        let hidden = if search { Vec::new() } else { sort_by_rights(self.hidden(), &self.licenses) };
-        let denied = |id| matches!(self.licenses.get(&id), Some(Err(e)) if e == NO_RIGHTS);
-        let delisted = delisted_in_purchases(&hidden, owned, &filter, denied);
+        let hidden = if search { Vec::new() } else { self.hidden() };
+        let delisted = delisted_in_purchases(&hidden, owned, &filter, &self.licenses);
         let total = delisted.len() + rows.len();
-        ui.label(format!("Приложений: {total}"));
+        ui.horizontal(|ui| {
+            ui.label(format!("Приложений: {total}"));
+            if !search {
+                self.scan_progress(ui);
+            }
+        });
         if !search && total == 0 {
             self.not_found_hint(ui);
             return;
@@ -490,10 +494,19 @@ impl App {
         }
     }
 
+    fn scan_progress(&self, ui: &mut Ui) {
+        let all = self.hidden();
+        let checked = all.iter().filter(|h| self.licenses.contains_key(&h.id)).count();
+        if checked < all.len() {
+            ui.spinner();
+            ui.weak(format!("Ищу удалённые из App Store: {}%", checked * 100 / all.len()));
+        }
+    }
+
     /// В покупках ничего не нашлось: предлагаем добавить приложение по ссылке.
     fn not_found_hint(&mut self, ui: &mut Ui) {
         ui.add_space(8.0);
-        ui.label("Нет в покупках? Возможно, приложение удалено из App Store.");
+        ui.label("Этот Apple ID такого приложения не ставил, либо оно удалено из App Store и программа о нём ещё не знает.");
         ui.label("На iPhone: App Store → ваш профиль → «Покупки» → приложение → «Поделиться» → скопируйте ссылку и вставьте сюда:");
         ui.horizontal(|ui| {
             ui.add(TextEdit::singleline(&mut self.new_id).hint_text("ID или ссылка App Store").desired_width(420.0));
@@ -515,8 +528,8 @@ impl App {
     }
 
     fn hidden_tab(&mut self, ui: &mut Ui) {
-        ui.label("Программа сама проверяет, что доступно вашему Apple ID, и находит удалённые приложения на подключённом iPhone.");
-        ui.label("Есть старый iPhone? Подключите его: приложения с него попадут в этот список.");
+        ui.label("Приложения, которые вы ставили с этого Apple ID, а потом их убрали из App Store.");
+        ui.label("Чего-то не хватает? Подключите старый iPhone, программа найдёт их на нём, или вставьте ссылку:");
         ui.horizontal(|ui| {
             ui.add(TextEdit::singleline(&mut self.new_id).hint_text("ID или ссылка App Store").desired_width(280.0));
             ui.add(TextEdit::singleline(&mut self.new_name).hint_text("Название").desired_width(180.0));
@@ -526,21 +539,15 @@ impl App {
         });
         filter_box(ui, &mut self.filter);
         let filter = self.filter.to_lowercase();
-        let all = sort_by_rights(self.hidden(), &self.licenses);
+        let all = visible_delisted(&self.hidden(), &self.custom, &self.licenses);
         let installed: &[InstalledApp] = if let Load::Ready(i) = &self.installed { i } else { &[] };
         let signed_in = matches!(self.account, Load::Ready(_));
         let (mut versions, mut remove) = (None, None);
         let builtin = catalog::builtin();
         if signed_in {
-            let checked = all.iter().filter(|h| self.licenses.contains_key(&h.id)).count();
-            let available = all.iter().filter(|h| matches!(self.licenses.get(&h.id), Some(Ok(_)))).count();
             ui.horizontal(|ui| {
-                if checked < all.len() {
-                    ui.spinner();
-                    ui.label(format!("Проверяю: {checked} из {}. Доступно: {available}", all.len()));
-                } else {
-                    ui.label(format!("Доступно вашему Apple ID: {available} из {}", all.len()));
-                }
+                ui.label(format!("Приложений: {}", all.len()));
+                self.scan_progress(ui);
             });
         }
         let apps: Vec<HiddenApp> =
