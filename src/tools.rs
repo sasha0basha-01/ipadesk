@@ -1,5 +1,6 @@
 //! Операции с App Store (ipatool) и iPhone (libimobiledevice).
 
+use crate::backups;
 use crate::model::*;
 use crate::process::{run, Output};
 use crate::wifi;
@@ -213,7 +214,18 @@ pub fn scan_phone(udid: &str, known: &[HiddenApp]) -> Result<Vec<HiddenApp>, Str
         "list", "--user", "--xml",
         "-a", "CFBundleIdentifier", "-a", "CFBundleDisplayName", "-a", "iTunesMetadata",
     ]);
-    let found = parse_phone_store_ids(&check(run("ideviceinstaller", &args, QUICK, |_| {})?)?.stdout)?;
+    delisted(&parse_phone_store_ids(&check(run("ideviceinstaller", &args, QUICK, |_| {})?)?.stdout)?, known)
+}
+
+/// То же для резервных копий iPhone в указанных папках.
+pub fn scan_backups(folders: &[PathBuf], known: &[HiddenApp]) -> Result<backups::Found, String> {
+    let found = backups::read(folders);
+    Ok(backups::Found { apps: delisted(&found.apps, known)?, ..found })
+}
+
+/// Оставляет приложения, которых нет ни в App Store, ни в `known`.
+fn delisted(found: &[HiddenApp], known: &[HiddenApp]) -> Result<Vec<HiddenApp>, String> {
+    let found = new_delisted(found, &[], known);
     let mut live = Vec::new();
     for page in found.chunks(LOOKUP) {
         let ids = page.iter().map(|h| h.id.to_string()).collect::<Vec<_>>().join(",");
@@ -223,7 +235,7 @@ pub fn scan_phone(udid: &str, known: &[HiddenApp]) -> Result<Vec<HiddenApp>, Str
             live.extend(parse_lookup(&String::from_utf8_lossy(&out.stdout))?);
         }
     }
-    Ok(new_delisted(&found, &live, known))
+    Ok(new_delisted(&found, &live, &[]))
 }
 
 pub fn install(udid: &str, ipa: &Path, mut progress: impl FnMut(f32)) -> Result<(), String> {

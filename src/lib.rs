@@ -1,4 +1,5 @@
 pub mod app;
+pub mod backups;
 pub mod catalog;
 pub mod login;
 pub mod model;

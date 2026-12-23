@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 
 const ROW: f32 = 30.0;
+const DISK_ACCESS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
 const GREEN: Color32 = Color32::from_rgb(40, 150, 80);
 const RED: Color32 = Color32::from_rgb(205, 60, 50);
 
@@ -101,6 +102,10 @@ pub struct App {
     licenses: Rights,
     /// iPhone, которые уже проверены на удалённые приложения.
     scanned: HashSet<String>,
+    /// Идёт поиск в резервных копиях iPhone.
+    reading_backups: bool,
+    /// macOS не дала прочитать папку с копиями.
+    backups_denied: bool,
     new_id: String,
     new_name: String,
     versions: Option<VersionsWindow>,
@@ -121,6 +126,7 @@ impl App {
             Ok(c) => (c, None),
             Err(e) => (Vec::new(), Some(e)),
         };
+        worker.scan_backups(None, catalog::merged(&custom));
         Self {
             worker,
             events,
@@ -138,6 +144,8 @@ impl App {
             custom,
             licenses: Rights::new(),
             scanned: HashSet::new(),
+            reading_backups: true,
+            backups_denied: false,
             new_id: String::new(),
             new_name: String::new(),
             versions: None,
@@ -175,6 +183,29 @@ impl App {
         self.worker.licenses(unknown);
     }
 
+    fn scan_backups(&mut self, folder: Option<PathBuf>) {
+        if !self.reading_backups {
+            self.reading_backups = true;
+            self.worker.scan_backups(folder, self.hidden());
+        }
+    }
+
+    /// Запоминает найденные приложения и возвращает число новых. Повторы
+    /// отбрасываем: iPhone и копии могли проверяться одновременно.
+    fn add_found(&mut self, found: &[HiddenApp]) -> usize {
+        let new = new_delisted(found, &[], &self.hidden());
+        if new.is_empty() {
+            return 0;
+        }
+        let ids: Vec<u64> = new.iter().map(|h| h.id).collect();
+        let count = ids.len();
+        self.set_custom(self.custom.iter().cloned().chain(new).collect());
+        if matches!(self.account, Load::Ready(_)) {
+            self.worker.licenses(ids);
+        }
+        count
+    }
+
     fn load_installed(&mut self) {
         match self.udid.clone() {
             Some(udid) => {
@@ -205,20 +236,29 @@ impl App {
                 self.installed = r.into();
             }
             Event::Installed(..) => {}
-            Event::Scanned(_, Ok(found)) => {
-                // Два iPhone могли проверяться одновременно: повторы отбрасываем.
-                let found = new_delisted(&found, &[], &self.hidden());
-                if found.is_empty() {
-                    return;
-                }
-                let ids = found.iter().map(|h| h.id).collect();
-                self.set_custom(self.custom.iter().cloned().chain(found).collect());
-                if matches!(self.account, Load::Ready(_)) {
-                    self.worker.licenses(ids);
-                }
-            }
+            Event::Scanned(_, Ok(found)) => drop(self.add_found(&found)),
             // Нет связи: повторим при следующем обновлении списка.
             Event::Scanned(udid, Err(_)) => drop(self.scanned.remove(&udid)),
+            Event::Backups { by_hand, result } => {
+                self.reading_backups = false;
+                let text = match result {
+                    Ok(r) => {
+                        self.backups_denied = r.denied;
+                        let new = self.add_found(&r.apps);
+                        match (r.copies, new) {
+                            (0, _) if r.denied => "macOS не дала прочитать эту папку.".into(),
+                            (0, _) => "В этой папке нет копий iPhone.".into(),
+                            (_, 0) => "Новых удалённых приложений в копии нет.".into(),
+                            (_, n) => format!("Найдено новых удалённых приложений: {n}. Проверяю, какие из них ваши."),
+                        }
+                    }
+                    Err(e) => format!("Поиск в копиях iPhone не удался: {e}"),
+                };
+                // Сам по себе поиск при запуске пользователя не отвлекает.
+                if by_hand {
+                    self.message = Some(text);
+                }
+            }
             Event::Account(r) => {
                 let was_login = std::mem::take(&mut self.login.busy);
                 self.login.need_code = None;
@@ -354,6 +394,7 @@ impl App {
                 self.refresh_phone();
                 if matches!(self.account, Load::Ready(_)) {
                     self.refresh_store(true);
+                    self.scan_backups(None);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| match &self.account {
@@ -573,7 +614,28 @@ impl App {
 
     fn hidden_tab(&mut self, ui: &mut Ui) {
         ui.label("Приложения, которые вы ставили с этого Apple ID, а потом их убрали из App Store.");
-        ui.label("Чего-то не хватает? Подключите старый iPhone, программа найдёт их на нём, или вставьте ссылку:");
+        ui.horizontal(|ui| {
+            ui.label("Чего-то не хватает? Подключите старый iPhone, программа найдёт их на нём, или");
+            if self.reading_backups {
+                ui.spinner();
+                ui.weak("ищу в копиях iPhone…");
+            } else if ui.button("Выбрать папку с копией iPhone…").clicked()
+                && let Some(folder) = rfd::FileDialog::new().pick_folder()
+            {
+                self.scan_backups(Some(folder));
+            }
+        });
+        if self.backups_denied {
+            ui.horizontal(|ui| {
+                ui.label("Копии из Finder macOS закрывает от программ. Дайте IPA Desk «Доступ к диску» и откройте её заново:");
+                if ui.button("Открыть настройки").clicked()
+                    && let Err(e) = std::process::Command::new("open").arg(DISK_ACCESS).spawn()
+                {
+                    self.message = Some(e.to_string());
+                }
+            });
+        }
+        ui.label("Или вставьте ссылку на приложение:");
         ui.horizontal(|ui| {
             ui.add(TextEdit::singleline(&mut self.new_id).hint_text("ID или ссылка App Store").desired_width(280.0));
             ui.add(TextEdit::singleline(&mut self.new_name).hint_text("Название").desired_width(180.0));

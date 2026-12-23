@@ -77,7 +77,10 @@ Apple drops some removed apps from the purchase history. If you know an app's Ap
 
 1. the built-in catalog, [`src/catalog.rs`](src/catalog.rs), currently mostly Russian apps;
 2. the connected iPhone, which stores the number of every installed app. Connect your old phone and IPA Desk will find apps the catalog does not have;
-3. an App Store link you paste yourself.
+3. iPhone backups on this Mac made by Finder or iMazing, which helps when the old phone is gone;
+4. an App Store link you paste yourself.
+
+For a backup on an external drive, click «Выбрать папку с копией iPhone…» (Choose iPhone backup folder). macOS blocks apps from reading Finder's backup folder. To let IPA Desk read it, turn on Full Disk Access for it in System Settings → Privacy & Security, then reopen the app.
 
 You only see apps you have rights to and apps you added by hand.
 
@@ -93,7 +96,8 @@ You only see apps you have rights to and apps you added by hand.
 
 - IPA Desk has no server of its own. It talks only to Apple.
 - Your password is passed to `ipatool`, which keeps the sign-in data in the macOS keychain. IPA Desk does not store the password.
-- To learn which apps were removed, IPA Desk sends the App Store numbers of the apps on the iPhone to Apple's public lookup (`itunes.apple.com/lookup`).
+- To learn which apps were removed, IPA Desk sends the App Store numbers of the apps on the iPhone and in its backups to Apple's public lookup (`itunes.apple.com/lookup`).
+- From backups IPA Desk reads only `Info.plist`, which lists the apps. It does not open messages, photos or other data, and it does not need the backup password.
 - `~/Library/Application Support/ipadesk` holds your own list and the check results, including your Apple ID address.
 - Downloaded IPA files of removed apps stay in `~/Downloads/iPhone-ipa`. Do not share them: they are tied to your Apple ID.
 

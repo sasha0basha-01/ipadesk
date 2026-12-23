@@ -41,6 +41,11 @@ fn check() {
             a.iter().map(|h| format!("{} ({})", h.name, h.id)).collect::<Vec<_>>().join(", ")
         });
     }
+    let folders = ipadesk::backups::default_folders(&catalog::home());
+    show("В копиях iPhone", tools::scan_backups(&folders, &catalog::builtin()), |f| {
+        let apps = f.apps.iter().map(|h| format!("{} ({})", h.name, h.id)).collect::<Vec<_>>().join(", ");
+        format!("копий {}, доступ закрыт: {}, удалённые: {apps}", f.copies, f.denied)
+    });
     show("Доступно по покупкам", tools::purchases(), |a| a.len().to_string());
     for h in catalog::builtin() {
         show(&h.name, tools::version_ids(h.id), |v| format!("{} версий", v.len()));

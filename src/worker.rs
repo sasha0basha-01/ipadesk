@@ -1,7 +1,7 @@
 //! Фоновые операции: окно не ждёт сеть и телефон, установки идут по очереди.
 
 use crate::model::*;
-use crate::{catalog, login, process, tools, wifi};
+use crate::{backups, catalog, login, process, tools, wifi};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -18,6 +18,8 @@ pub enum Event {
     Installed(String, Result<Vec<InstalledApp>, String>),
     /// Удалённые из App Store приложения, найденные на iPhone.
     Scanned(String, Result<Vec<HiddenApp>, String>),
+    /// Удалённые из App Store приложения из резервных копий на этом Mac.
+    Backups { by_hand: bool, result: Result<backups::Found, String> },
     Account(Result<Account, String>),
     LoggedOut(Result<(), String>),
     NeedCode(bool),
@@ -134,6 +136,14 @@ impl Worker {
         self.spawn(move || {
             let r = tools::scan_phone(&udid, &known);
             Event::Scanned(udid, r)
+        });
+    }
+    /// `folder` задан, если пользователь сам выбрал папку с копией.
+    pub fn scan_backups(&self, folder: Option<PathBuf>, known: Vec<HiddenApp>) {
+        self.spawn(move || {
+            let by_hand = folder.is_some();
+            let folders = folder.map_or_else(|| backups::default_folders(&catalog::home()), |f| vec![f]);
+            Event::Backups { by_hand, result: tools::scan_backups(&folders, &known) }
         });
     }
     pub fn account(&self) {

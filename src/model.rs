@@ -217,6 +217,13 @@ pub fn parse_installed(xml: &[u8]) -> Result<Vec<InstalledApp>, String> {
 
 /// Номера App Store, которые iPhone хранит для установленных приложений.
 /// Приложения без номера (например, из Xcode) пропускаются.
+/// Номер и название приложения из записи App Store, которую хранит iPhone.
+pub fn store_id(metadata: &[u8]) -> Option<(u64, Option<String>)> {
+    let meta = plist::Value::from_reader(std::io::Cursor::new(metadata)).ok()?.into_dictionary()?;
+    let id = meta.get("itemId")?.as_unsigned_integer().filter(|id| *id > 0)?;
+    Some((id, meta.get("itemName").and_then(|v| v.as_string()).map(str::to_owned)))
+}
+
 pub fn parse_phone_store_ids(xml: &[u8]) -> Result<Vec<HiddenApp>, String> {
     let list = plist::Value::from_reader_xml(xml).map_err(|e| e.to_string())?;
     let list = list.into_array().ok_or("список приложений имеет неожиданный формат")?;
@@ -224,9 +231,7 @@ pub fn parse_phone_store_ids(xml: &[u8]) -> Result<Vec<HiddenApp>, String> {
         .into_iter()
         .filter_map(plist::Value::into_dictionary)
         .filter_map(|d| {
-            let raw = d.get("iTunesMetadata")?.as_data()?;
-            let meta = plist::Value::from_reader(std::io::Cursor::new(raw)).ok()?;
-            let id = meta.as_dictionary()?.get("itemId")?.as_unsigned_integer().filter(|id| *id > 0)?;
+            let (id, _) = store_id(d.get("iTunesMetadata")?.as_data()?)?;
             let get = |k: &str| d.get(k).and_then(|v| v.as_string()).map(str::to_owned);
             let bundle_id = get("CFBundleIdentifier")?;
             Some(HiddenApp {
@@ -324,12 +329,13 @@ pub fn delisted_in_purchases<'a>(
 }
 
 pub const FOUND_ON_PHONE: &str = "найдено на iPhone";
+pub const FOUND_IN_BACKUP: &str = "найдено в копии iPhone";
 
 /// Вкладка удалённых: приложения этого Apple ID, а ниже добавленные вручную без прав.
 /// Каталог номеров нужен только для проверки и сам не показывается.
 pub fn visible_delisted(all: &[HiddenApp], custom: &[HiddenApp], rights: &Rights) -> Vec<HiddenApp> {
     let available = |h: &&HiddenApp| matches!(rights.get(&h.id), Some(Ok(_)));
-    let by_hand = |h: &&HiddenApp| h.note != FOUND_ON_PHONE && custom.iter().any(|c| c.id == h.id);
+    let by_hand = |h: &&HiddenApp| ![FOUND_ON_PHONE, FOUND_IN_BACKUP].contains(&h.note.as_str()) && custom.iter().any(|c| c.id == h.id);
     let own = all.iter().filter(available);
     let rest = all.iter().filter(|h| !available(h) && by_hand(h));
     own.chain(rest).cloned().collect()

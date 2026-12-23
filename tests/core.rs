@@ -305,3 +305,71 @@ fn bundled_tools_are_looked_up_only_inside_the_app() {
     assert_eq!(bundled(app, "bin"), Some(PathBuf::from("/Applications/IPA Desk.app/Contents/Helpers/bin")));
     assert_eq!(bundled(Path::new("/code/target/release/ipadesk"), "bin"), None);
 }
+
+/// Описание копии iPhone, как его пишут Finder и iMazing.
+fn backup_info(apps: &[(&str, u64, &str)]) -> Vec<u8> {
+    let mut list = plist::Dictionary::new();
+    for (bundle, id, name) in apps {
+        let mut meta = plist::Dictionary::new();
+        meta.insert("itemId".into(), plist::Value::Integer((*id).into()));
+        meta.insert("itemName".into(), (*name).into());
+        let mut raw = Vec::new();
+        plist::Value::Dictionary(meta).to_writer_binary(&mut raw).unwrap();
+        let mut app = plist::Dictionary::new();
+        app.insert("iTunesMetadata".into(), plist::Value::Data(raw));
+        list.insert((*bundle).into(), plist::Value::Dictionary(app));
+    }
+    // Приложение, поставленное не из App Store.
+    list.insert("dev.app".into(), plist::Value::Dictionary(plist::Dictionary::new()));
+    let mut info = plist::Dictionary::new();
+    info.insert("Applications".into(), plist::Value::Dictionary(list));
+    let mut raw = Vec::new();
+    plist::Value::Dictionary(info).to_writer_xml(&mut raw).unwrap();
+    raw
+}
+
+#[test]
+fn apps_are_found_in_iphone_backups() {
+    use ipadesk::backups;
+    let root = std::env::temp_dir().join(format!("ipadesk-backups-{}", std::process::id()));
+    let folders = backups::default_folders(&root);
+    let put = |path: std::path::PathBuf, raw: &[u8]| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, raw).unwrap();
+    };
+    put(folders[0].join("PHONE/Info.plist"), &backup_info(&[("ru.s7", 11, "S7"), ("ru.a", 12, "A")]));
+    // Внутрь самой копии не заходим.
+    put(folders[0].join("PHONE/ab/Info.plist"), &backup_info(&[("inside", 99, "Нет")]));
+    put(folders[1].join("OLD/Info.plist.tmp"), &backup_info(&[("ru.s7", 11, "S7"), ("ru.b", 13, "Б")]));
+    put(folders[1].join("iMazing.Versions/Versions/OLD/2026/Info.plist"), &backup_info(&[("ru.c", 14, "В")]));
+    put(folders[1].join("BROKEN/Info.plist"), b"junk");
+
+    let found = backups::read(&folders);
+    let mut ids: Vec<u64> = found.apps.iter().map(|a| a.id).collect();
+    ids.sort();
+    assert_eq!((ids, found.copies, found.denied), (vec![11, 12, 13, 14], 3, false));
+    let s7 = found.apps.iter().find(|a| a.id == 11).unwrap();
+    assert_eq!((s7.name.as_str(), s7.bundle_id.as_str(), s7.note.as_str()), ("S7", "ru.s7", FOUND_IN_BACKUP));
+    // Пользователь может указать и саму копию, и папку, которой нет.
+    assert_eq!(backups::read(&[folders[0].join("PHONE")]).copies, 1);
+    let missing = backups::read(&[root.join("нет")]);
+    assert!(missing.copies == 0 && !missing.denied);
+
+    let closed = folders[0].join("PHONE");
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = backups::read(&folders[..1]);
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(denied.denied && denied.apps.is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn backup_apps_of_another_apple_id_stay_hidden() {
+    let app = |id, note: &str| HiddenApp { id, name: id.to_string(), bundle_id: String::new(), note: note.into() };
+    let custom = [app(1, FOUND_IN_BACKUP), app(2, FOUND_IN_BACKUP), app(3, "")];
+    let mut rights = Rights::new();
+    rights.insert(1, Ok(5));
+    rights.insert(2, Err(NO_RIGHTS.into()));
+    let ids: Vec<u64> = visible_delisted(&custom, &custom, &rights).iter().map(|h| h.id).collect();
+    assert_eq!(ids, [1, 3]);
+}
